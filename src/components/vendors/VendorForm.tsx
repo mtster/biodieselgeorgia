@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { t } from '../../utils/lang';
 import { 
   Vendor, VendorContact, VendorComment, 
@@ -6,8 +6,9 @@ import {
 } from '../../types';
 import { saveUser } from '../../services/userService';
 import { saveSupplierAccount } from '../../services/supplierAccountService';
-import { getVendorContacts, generateUuid, sortVendorContacts, computeNextFreeCompanyCode, checkCompanyCodeDuplicate } from '../../services/vendorService';
-import { saveCommunication } from '../../services/communicationService';
+import { getVendorContacts, generateUuid, sortVendorContacts, computeNextFreeCompanyCode, checkCompanyCodeDuplicate, SaveVendorOptions } from '../../services/vendorService';
+import { saveCommunication, SaveCommunicationOptions } from '../../services/communicationService';
+import { patchVendorCommunicationInQueryCaches } from '../../lib/realtime';
 
 function getCleanUsername(u: string | undefined): string {
   if (!u) return '';
@@ -55,15 +56,15 @@ interface Props {
   districts: District[];
   directions: Direction[];
   currentUser: User;
-  onSave: (vendor: Vendor) => Promise<any> | void;
+  onSave: (vendor: Vendor, saveOptions?: SaveVendorOptions) => Promise<any> | void;
   onCancel: () => void;
   formRef?: React.RefObject<{ save: (onSuccess?: (savedVendorId: string) => void) => void; fillDummy: () => void; saveAndOrder?: (onSuccess?: (savedVendorId: string) => void) => void }>;
   isReadOnly?: boolean;
   isNew?: boolean;
 
   communications?: Communication[];
-  onSaveCommunication?: (comm: Communication) => Promise<void> | void;
-  onDeleteCommunication?: (id: string) => Promise<void> | void;
+  onSaveCommunication?: (comm: Communication, options?: SaveCommunicationOptions) => Promise<any> | void;
+  onDeleteCommunication?: (id: string, metadataHint?: { vendor_id?: string | null; type?: string | null }) => Promise<void> | void;
   onSavingStateChange?: (isSaving: boolean) => void;
 }
 
@@ -96,12 +97,20 @@ export default function VendorForm({
   });
   const [usernameInput, setUsernameInput] = useState(() => getCleanUsername(editingVendor.username));
   const [passwordInput, setPasswordInput] = useState('');
-  const [tempContacts, setTempContacts] = useState<VendorContact[]>([]);
+  const [tempContacts, setTempContacts] = useState<VendorContact[]>(() =>
+    editingVendor.contacts && editingVendor.contacts.length > 0
+      ? sortVendorContacts(editingVendor.contacts)
+      : []
+  );
+  const contactsLoadedRef = useRef<boolean>(
+    isNew || Boolean(editingVendor.contacts && editingVendor.contacts.length > 0)
+  );
   const [tempCommunications, setTempCommunications] = useState<Communication[]>([]);
 
   const {
     initialSnapshotRef,
     updateSnapshot,
+    getVendorChangeFlags,
     hasVendorChanges,
     validateVendorForm
   } = useVendorValidation(editingVendor, tempContacts, usernameInput, passwordInput, isNew, tempCommunications);
@@ -133,9 +142,12 @@ export default function VendorForm({
   useEffect(() => {
     let isMounted = true;
     if (editingVendor.contacts && editingVendor.contacts.length > 0) {
-      setTempContacts(sortVendorContacts(editingVendor.contacts));
+      const sorted = sortVendorContacts(editingVendor.contacts);
+      setTempContacts(sorted);
+      contactsLoadedRef.current = true;
     } else {
       setTempContacts([]);
+      contactsLoadedRef.current = isNew || !editingVendor.id;
     }
 
     if (editingVendor.id) {
@@ -144,6 +156,7 @@ export default function VendorForm({
           const sorted = sortVendorContacts(contacts);
           setTempContacts(sorted);
           initialSnapshotRef.current.contacts = JSON.parse(JSON.stringify(sorted));
+          contactsLoadedRef.current = true;
           if (!editingVendor.contacts || editingVendor.contacts.length !== sorted.length) {
             setEditingVendor(prev => prev ? { ...prev, contacts: sorted } : prev);
           }
@@ -282,8 +295,10 @@ export default function VendorForm({
   };
 
   const handleSaveAll = async (onSuccessCallback?: (savedVendorId: string) => void) => {
+    const changeFlags = getVendorChangeFlags();
+
     // 1. If this is an existing supplier and no user changes were made, immediately transition or close
-    if (!isNew && editingVendor.id && !hasVendorChanges()) {
+    if (!isNew && editingVendor.id && !changeFlags.hasAnyChange) {
       onSavingStateChange?.(false);
       if (onSuccessCallback) {
         // Direct transition on "Save and Order" without network delay
@@ -329,33 +344,25 @@ export default function VendorForm({
         return;
       }
 
-      // Check for duplicate company_code (in-memory first, fast indexed Supabase query if needed)
-      const isDuplicate = await checkCompanyCodeDuplicate(codeInput, editingVendor.id, existingVendors);
-      if (isDuplicate) {
-        const nextCode = await computeNextFreeCompanyCode(editingVendor.id, existingVendors);
-        setFieldErrors({
-          company_code: `აღნიშნული კოდი უკვე დაკავებულია. შემდეგი თავისუფალი კოდი: ${nextCode}`
-        });
-        return;
+      // Only query DB for duplicate company_code when creating a new vendor or when company_code was actually modified
+      if (changeFlags.companyCodeChanged) {
+        const isDuplicate = await checkCompanyCodeDuplicate(codeInput, editingVendor.id, existingVendors);
+        if (isDuplicate) {
+          const nextCode = await computeNextFreeCompanyCode(editingVendor.id, existingVendors);
+          setFieldErrors({
+            company_code: `აღნიშნული კოდი უკვე დაკავებულია. შემდეგი თავისუფალი კოდი: ${nextCode}`
+          });
+          return;
+        }
       }
 
       needsUserCreationOrUpdate = valRes.needsUserCreationOrUpdate;
     }
     setFieldErrors({});
 
-    // If no changes were made to an existing supplier, do NOT send unnecessary DB update request
-    if (!hasVendorChanges()) {
-      onSavingStateChange?.(false);
-      if (onSuccessCallback) {
-        onSuccessCallback(editingVendor.id);
-      } else {
-        onCancel();
-      }
-      return;
-    }
-
     const executeSave = async () => {
       onSavingStateChange?.(true);
+      const initV = initialSnapshotRef.current?.vendor;
       let finalUserId = editingVendor.user_id || '';
       let finalUsername = editingVendor.username || '';
 
@@ -365,10 +372,12 @@ export default function VendorForm({
           const accountResult = await saveSupplierAccount({
             vendorId: pregeneratedVendorId,
             username: usernameInput.trim(),
+            previousUsername: getCleanUsername(initV?.username || editingVendor.username) || undefined,
             password: passwordInput.trim() || undefined,
             authUserId: editingVendor.user_id || undefined,
             tradeName: (editingVendor.trade_name || '').trim(),
-            companyName: (editingVendor.company_name || '').trim()
+            companyName: (editingVendor.company_name || '').trim(),
+            actorId: currentUser?.id,
           });
 
           finalUserId = accountResult.userId;
@@ -404,7 +413,9 @@ export default function VendorForm({
       }
 
       const cleanCode = (trimmedVendor.company_code || '').trim();
-      const rawContacts = tempContacts.length > 0 ? tempContacts : (editingVendor.contacts || []);
+      const rawContacts = contactsLoadedRef.current
+        ? tempContacts
+        : (tempContacts.length > 0 ? tempContacts : (editingVendor.contacts || []));
       const trimmedContacts = rawContacts.map(c => ({
         ...c,
         name: typeof c.name === 'string' ? c.name.trim() : (c.name || ''),
@@ -426,9 +437,9 @@ export default function VendorForm({
         (currentUser?.permissions?.['suppliers']?.includes('modify') ?? false) ||
         (currentUser?.permissions?.['vendors']?.includes('modify') ?? false);
 
-      if (isOperator && !canModifySupplier && (initialSnapshotRef.current?.vendor?.id || editingVendor.id)) {
+      if (isOperator && !canModifySupplier && (initV?.id || editingVendor.id)) {
         // Enforce that unprivileged operator payload strictly preserves all core vendor parameters from initial snapshot
-        const init = initialSnapshotRef.current?.vendor || editingVendor;
+        const init = initV || editingVendor;
         payload = {
           ...init,
           id: resolvedVendorId,
@@ -437,28 +448,74 @@ export default function VendorForm({
         };
       }
 
-      try {
-        const savedRes = await onSave(payload);
-        if (savedRes === null) {
-          onSavingStateChange?.(false);
-          return;
-        }
-        const finalSavedId = (savedRes && (savedRes as any).id) || payload.id || resolvedVendorId;
+      // Determine exactly which tables actually need a DB write
+      const accountLinkChangedOnVendorRow =
+        (finalUserId || '') !== (initV?.user_id || '') ||
+        (finalUsername || '') !== (initV?.username || '');
+      const needsVendorRowWrite =
+        isNew ||
+        changeFlags.vendorFieldsChanged ||
+        accountLinkChangedOnVendorRow ||
+        changeFlags.isUnlinkingAccount;
+      const needsContactsWrite = isNew
+        ? trimmedContacts.length > 0
+        : changeFlags.contactsChanged;
+      const needsSaveVendor = isNew || needsVendorRowWrite || needsContactsWrite;
 
-        // Persist any buffered communications created during new supplier creation with the valid saved vendor ID
-        if (tempCommunications.length > 0 && finalSavedId) {
-          for (const comm of tempCommunications) {
-            try {
-              await saveCommunication({
-                ...comm,
-                id: comm.id && !comm.id.startsWith('temp-comm-') ? comm.id : generateUuid(),
-                vendor_id: finalSavedId,
-                vendor_name: payload.trade_name || payload.company_name || ''
-              }, currentUser.name || 'System', currentUser.id);
-            } catch (commErr) {
-              console.error('Failed to save communication for new supplier:', commErr);
-            }
+      const hasFullVendorSnapshot = Boolean(
+        !isNew && initV && initV.id && 'created_at' in initV
+      );
+
+      try {
+        let finalSavedId = payload.id || resolvedVendorId;
+
+        if (needsSaveVendor) {
+          const saveOptions: SaveVendorOptions = {
+            isNew,
+            vendorRowChanged: needsVendorRowWrite,
+            contactsChanged: needsContactsWrite,
+            previousVendor: hasFullVendorSnapshot ? initV : null,
+            previousContacts: isNew
+              ? []
+              : (contactsLoadedRef.current ? initialSnapshotRef.current.contacts : null),
+          };
+          const savedRes = await onSave(payload, saveOptions);
+          if (savedRes === null) {
+            onSavingStateChange?.(false);
+            return;
           }
+          finalSavedId = (savedRes && (savedRes as any).id) || finalSavedId;
+        }
+
+        // Persist any buffered communications in parallel once we have the valid saved vendor ID
+        if (tempCommunications.length > 0 && finalSavedId) {
+          const savedVendorMeta = {
+            id: finalSavedId,
+            trade_name: payload.trade_name,
+            company_name: payload.company_name,
+            address: payload.address,
+            id_code: payload.id_code,
+            company_code: payload.company_code,
+          };
+          await Promise.all(
+            tempCommunications.map(async (comm) => {
+              try {
+                const isNewComm = !comm.id || comm.id.startsWith('temp-comm-');
+                const savedComm = await saveCommunication({
+                  ...comm,
+                  id: isNewComm ? '' : comm.id,
+                  vendor_id: finalSavedId,
+                  vendor_name: payload.trade_name || payload.company_name || '',
+                  vendor: savedVendorMeta as any,
+                }, currentUser.name || 'System', currentUser.id, { isNew: isNewComm });
+                if (savedComm) {
+                  patchVendorCommunicationInQueryCaches(finalSavedId, savedComm);
+                }
+              } catch (commErr) {
+                console.error('Failed to save communication for supplier:', commErr);
+              }
+            })
+          );
         }
 
         onSavingStateChange?.(false);
@@ -722,7 +779,7 @@ export default function VendorForm({
           if (activeComm) {
             setTempCommunications(prev => prev.filter(c => c.id !== activeComm.id));
             if (activeComm.id && !activeComm.id.startsWith('temp-comm-') && onDeleteCommunication) {
-              onDeleteCommunication(activeComm.id);
+              onDeleteCommunication(activeComm.id, { vendor_id: activeComm.vendor_id, type: activeComm.type });
             }
           }
           setIsCommDeleteModalOpen(false);

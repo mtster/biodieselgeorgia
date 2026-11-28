@@ -3,6 +3,7 @@ import { t } from '../../utils/lang';
 import { 
   Order, Vendor, Warehouse, User, Truck, Direction, Communication, City, District 
 } from '../../types';
+import { SaveOrderOptions } from '../../services/orderService';
 
 // Modular child components
 import OrderForm from '../orders/OrderForm';
@@ -27,10 +28,10 @@ interface Props {
   cities?: City[];
   districts?: District[];
   currentEmployee: User;
-  onSave: (order: Order) => Promise<any> | void;
+  onSave: (order: Order, options?: SaveOrderOptions) => Promise<any> | void;
   onDelete: (id: string, docNum: string) => void;
-  onSaveCommunication?: (comm: Communication) => Promise<void> | void;
-  onDeleteCommunication?: (id: string) => Promise<void> | void;
+  onSaveCommunication?: (comm: Communication, options?: any) => Promise<any> | void;
+  onDeleteCommunication?: (id: string, metadataHint?: { vendor_id?: string | null; type?: string | null }) => Promise<void> | void;
   initialOrderVendorId?: string;
   onClearInitialOrderVendorId?: () => void;
   initialVendorId?: string;

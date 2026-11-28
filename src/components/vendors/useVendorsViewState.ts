@@ -4,12 +4,12 @@ import { usePaginatedVendors } from '../../hooks/usePaginatedModuleQuery';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDebouncedSearch } from '../../hooks/useDebounce';
 import { useVendorColumns } from './useVendorColumns';
-import { getVendorById } from '../../services/vendorService';
+import { getVendorById, batchDeleteVendors, SaveVendorOptions } from '../../services/vendorService';
 
 interface UseVendorsViewStateParams {
   vendors: Vendor[];
   currentUser: User;
-  onSave: (vendor: Vendor) => void;
+  onSave: (vendor: Vendor, saveOptions?: SaveVendorOptions) => Promise<any> | void;
   onDelete: (id: string, tradeName: string) => void;
   initialVendorId?: string;
   initialVendor?: Vendor;
@@ -205,8 +205,8 @@ export function useVendorsViewState({
     }
   };
 
-  const handleSaveFromForm = async (finalVendor: Vendor) => {
-    const res = await onSave(finalVendor);
+  const handleSaveFromForm = async (finalVendor: Vendor, saveOptions?: SaveVendorOptions) => {
+    const res = await onSave(finalVendor, saveOptions);
     return res;
   };
 
@@ -227,13 +227,18 @@ export function useVendorsViewState({
     setDeleteConfirmName(null);
   };
 
-  const handleBulkDeleteExecute = () => {
-    selectedVendors.forEach(id => {
-      const v = vendors.find(item => item.id === id);
-      onDelete(id, v?.trade_name || '');
-    });
-    setSelectedVendors([]);
-    setShowBulkDeleteConfirm(false);
+  const handleBulkDeleteExecute = async () => {
+    if (!canDelete || selectedVendors.length === 0) return;
+    try {
+      await batchDeleteVendors(selectedVendors, currentUser?.name || 'System', currentUser?.id);
+      queryClient.invalidateQueries({ queryKey: ['vendors'] });
+      queryClient.invalidateQueries({ queryKey: ['vendors_count'] });
+    } catch (err) {
+      console.error('Failed to batch delete vendors:', err);
+    } finally {
+      setSelectedVendors([]);
+      setShowBulkDeleteConfirm(false);
+    }
   };
 
   const refreshVendorsQuery = () => {

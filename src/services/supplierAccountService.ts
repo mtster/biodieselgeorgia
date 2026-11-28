@@ -1,12 +1,15 @@
 import { supabase } from '../lib/supabase';
+import { logAuditEvent } from './historyService';
 
 export interface SupplierAccountParams {
   vendorId: string;
   username: string;
+  previousUsername?: string;
   password?: string;
   authUserId?: string;
   tradeName?: string;
   companyName?: string;
+  actorId?: string;
 }
 
 export async function saveSupplierAccount(params: SupplierAccountParams): Promise<{ userId: string; username: string; email: string }> {
@@ -65,9 +68,29 @@ export async function saveSupplierAccount(params: SupplierAccountParams): Promis
     data = fnData;
   }
 
+  const resolvedUsername = data.username || cleanUsername;
+  const prevUser = (params.previousUsername || '').trim();
+  const accountChanges: Record<string, { old: any; new: any }> = {};
+  if (prevUser !== resolvedUsername) {
+    accountChanges.supplier_username = { old: prevUser || null, new: resolvedUsername };
+  }
+  if (params.password?.trim()) {
+    accountChanges.password = { old: null, new: '__changed__' };
+  }
+
+  if (Object.keys(accountChanges).length > 0) {
+    logAuditEvent({
+      entityType: 'vendor',
+      entityId: params.vendorId,
+      action: 'account_update',
+      actorId: params.actorId,
+      changes: accountChanges,
+    });
+  }
+
   return {
     userId: data.user_id,
-    username: data.username || cleanUsername,
+    username: resolvedUsername,
     email: data.email
   };
 }

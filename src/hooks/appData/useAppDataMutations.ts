@@ -16,6 +16,9 @@ import {
   saveDirection, deleteDirection,
   revertChange
 } from '../../lib/db';
+import type { SaveVendorOptions } from '../../services/vendorService';
+import type { SaveOrderOptions } from '../../services/orderService';
+import type { SaveCommunicationOptions } from '../../services/communicationService';
 
 interface UseAppDataMutationsParams {
   currentUser: User | null;
@@ -88,9 +91,9 @@ export function useAppDataMutations({
     }
   };
 
-  const handleVendorSave = async (vnd: Vendor) => {
+  const handleVendorSave = async (vnd: Vendor, saveOptions?: SaveVendorOptions) => {
     try {
-      const saved = await saveVendor(vnd, currentUser?.name || 'System', currentUser?.id, currentUser?.role);
+      const saved = await saveVendor(vnd, currentUser?.name || 'System', currentUser?.id, currentUser?.role, saveOptions);
       setVendors(prev => {
         const exists = prev.some(v => v.id === saved.id);
         return exists ? prev.map(v => v.id === saved.id ? saved : v) : [saved, ...prev];
@@ -118,7 +121,7 @@ export function useAppDataMutations({
       return;
     }
     try {
-      await deleteVendor(id, tradeName, currentUser?.name || 'System');
+      await deleteVendor(id, tradeName, currentUser?.name || 'System', currentUser?.id);
       setVendors(prev => prev.filter(v => v.id !== id));
     } catch (e: any) {
       console.error('Error deleting supplier:', e);
@@ -130,57 +133,61 @@ export function useAppDataMutations({
     }
   };
 
-  const handleOrderSave = async (ord: Order) => {
+  const handleOrderSave = async (ord: Order, saveOptions?: SaveOrderOptions) => {
     try {
-      const saved = await saveOrder(ord, currentUser?.name || 'System');
+      const saved = await saveOrder(ord, currentUser?.name || 'System', currentUser?.id, saveOptions);
       setOrders(prev => {
         const exists = prev.some(o => o.id === saved.id);
         return exists ? prev.map(o => o.id === saved.id ? saved : o) : [saved, ...prev];
       });
 
-      // Synchronize vehicle assignment and shift state when driver, assistant or orders are updated
-      const targetTruck = trucks.find(t => 
-        (saved.vehicle_id && t.id === saved.vehicle_id) || 
-        (saved.truck_plate && (t.plate_number === saved.truck_plate || t.id === saved.truck_plate))
-      );
-      if (targetTruck) {
-        const isCompleted = saved.status === 'completed';
-        const isCancelled = saved.status === 'cancelled';
-        const isActiveOrder = !isCompleted && !isCancelled;
+      // Synchronize local React `trucks` state ONLY when vehicle, crew, status, or shift finish changed
+      // (saveOrder already persists vehicle changes to Supabase when needed — no duplicate saveTruck DB call!)
+      const prevO = saveOptions?.previousOrder;
+      const isNewOrder = saveOptions?.isNew ?? !ord.id;
+      const crewOrVehicleOrStatusChanged =
+        isNewOrder ||
+        !prevO ||
+        (prevO.vehicle_id || null) !== (saved.vehicle_id || null) ||
+        (prevO.truck_plate || '') !== (saved.truck_plate || '') ||
+        (prevO.driver_id || null) !== (saved.driver_id || null) ||
+        (prevO.companion_id || null) !== (saved.companion_id || null) ||
+        (prevO.status || '') !== (saved.status || '') ||
+        Boolean(saved.last_shift_finished_at);
 
-        if (isActiveOrder) {
-          setTrucks(prev => prev.map(t => 
-            (t.id === targetTruck.id || t.plate_number === targetTruck.plate_number)
-              ? { ...t, last_shift_finished_at: null }
-              : t
-          ));
-        } else if (isCompleted && saved.last_shift_finished_at) {
-          setTrucks(prev => prev.map(t => 
-            (t.id === targetTruck.id || t.plate_number === targetTruck.plate_number)
-              ? { ...t, last_shift_finished_at: saved.last_shift_finished_at }
-              : t
-          ));
-        }
-
-        const newDriverId = saved.driver_id || null;
-        const newCompanionId = saved.companion_id || null;
-        if (targetTruck.driver_id !== newDriverId || targetTruck.companion_id !== newCompanionId) {
+      if (crewOrVehicleOrStatusChanged) {
+        const targetTruck = trucks.find(t => 
+          (saved.vehicle_id && t.id === saved.vehicle_id) || 
+          (saved.truck_plate && (t.plate_number === saved.truck_plate || t.id === saved.truck_plate))
+        );
+        if (targetTruck) {
+          const isCompleted = saved.status === 'completed';
+          const isCancelled = saved.status === 'cancelled';
+          const isActiveOrder = !isCompleted && !isCancelled;
+          const newDriverId = saved.driver_id || null;
+          const newCompanionId = saved.companion_id || null;
           const dObj = users.find(u => u.id === newDriverId);
           const cObj = users.find(u => u.id === newCompanionId);
-          const updatedTruck: Truck = {
-            ...targetTruck,
-            driver_id: newDriverId,
-            driver_name: dObj?.name || (newDriverId ? targetTruck.driver_name : ''),
-            companion_id: newCompanionId,
-            companion_name: cObj?.name || (newCompanionId ? targetTruck.companion_name : ''),
-            last_shift_finished_at: isActiveOrder ? null : (saved.last_shift_finished_at || targetTruck.last_shift_finished_at)
-          };
-          try {
-            await saveTruck(updatedTruck, currentUser?.name || 'System', currentUser?.id);
-            setTrucks(prev => prev.map(t => (t.id === updatedTruck.id || t.plate_number === updatedTruck.plate_number) ? updatedTruck : t));
-          } catch (tErr) {
-            console.warn('Vehicle driver sync error on order save:', tErr);
-          }
+
+          setTrucks(prev => prev.map(t => {
+            if (t.id !== targetTruck.id && t.plate_number !== targetTruck.plate_number) return t;
+            const crewUpdated = isNewOrder || !prevO ||
+              (prevO.vehicle_id || null) !== (saved.vehicle_id || null) ||
+              (prevO.driver_id || null) !== (saved.driver_id || null) ||
+              (prevO.companion_id || null) !== (saved.companion_id || null);
+            return {
+              ...t,
+              ...(crewUpdated ? {
+                driver_id: newDriverId,
+                driver_name: dObj?.name || (newDriverId ? t.driver_name : ''),
+                companion_id: newCompanionId,
+                companion_name: cObj?.name || (newCompanionId ? t.companion_name : ''),
+              } : {}),
+              last_shift_finished_at: isActiveOrder
+                ? null
+                : (isCompleted && saved.last_shift_finished_at ? saved.last_shift_finished_at : t.last_shift_finished_at),
+            };
+          }));
         }
       }
 
@@ -192,6 +199,7 @@ export function useAppDataMutations({
         title: 'Order Save Error',
         errorMsg: e.message || 'Check connection / permissions.'
       });
+      return null;
     }
   };
 
@@ -206,7 +214,7 @@ export function useAppDataMutations({
       return;
     }
     try {
-      await deleteOrder(id, docNum, currentUser?.name || 'System');
+      await deleteOrder(id, docNum, currentUser?.name || 'System', currentUser?.id);
       setOrders(prev => prev.filter(o => o.id !== id));
     } catch (e: any) {
       console.error('Error deleting order:', e);
@@ -218,19 +226,27 @@ export function useAppDataMutations({
     }
   };
 
-  const handleCommunicationSave = async (comm: Communication): Promise<void> => {
+  const handleCommunicationSave = async (
+    comm: Communication,
+    options?: SaveCommunicationOptions
+  ): Promise<Communication | null> => {
     try {
-      const saved = await saveCommunication(comm, currentUser?.name || 'System', currentUser?.id);
+      const saved = await saveCommunication(comm, currentUser?.name || 'System', currentUser?.id, options);
       setCommunications(prev => {
         const exists = prev.some(c => c.id === saved.id);
         return exists ? prev.map(c => c.id === saved.id ? saved : c) : [saved, ...prev];
       });
+      return saved;
     } catch (e: any) {
       console.error('Error saving communication:', e);
+      return null;
     }
   };
 
-  const handleCommunicationDelete = async (id: string) => {
+  const handleCommunicationDelete = async (
+    id: string,
+    metadataHint?: { vendor_id?: string | null; type?: string | null }
+  ) => {
     const canDelete = currentUser?.role === 'admin' || currentUser?.permissions?.['communications']?.includes('delete');
     if (!canDelete) {
       setErrorModal({
@@ -241,7 +257,9 @@ export function useAppDataMutations({
       return;
     }
     try {
-      await deleteCommunication(id, currentUser?.name || 'System');
+      const localMatch = communications.find(c => c.id === id);
+      const effectiveHint = metadataHint || (localMatch ? { vendor_id: localMatch.vendor_id, type: localMatch.type } : undefined);
+      await deleteCommunication(id, currentUser?.name || 'System', currentUser?.id, effectiveHint);
       setCommunications(prev => prev.filter(c => c.id !== id));
     } catch (e: any) {
       console.error('Error deleting communication:', e);
@@ -259,7 +277,7 @@ export function useAppDataMutations({
     await refreshTable('cities');
   };
   const handleDeleteCity = async (id: string, name: string) => {
-    await deleteCity(id, name, currentUser?.name || 'System');
+    await deleteCity(id, name, currentUser?.name || 'System', currentUser?.id);
     await refreshTable('cities');
   };
 
@@ -268,7 +286,7 @@ export function useAppDataMutations({
     await refreshTable('districts');
   };
   const handleDeleteDistrict = async (id: string, name: string) => {
-    await deleteDistrict(id, name, currentUser?.name || 'System');
+    await deleteDistrict(id, name, currentUser?.name || 'System', currentUser?.id);
     await refreshTable('districts');
   };
 
@@ -277,7 +295,7 @@ export function useAppDataMutations({
     await refreshTable('directions');
   };
   const handleDeleteDirection = async (id: string, name: string) => {
-    await deleteDirection(id, name, currentUser?.name || 'System');
+    await deleteDirection(id, name, currentUser?.name || 'System', currentUser?.id);
     await refreshTable('directions');
   };
 
@@ -296,7 +314,7 @@ export function useAppDataMutations({
     }
   };
   const handleDeleteTruck = async (plate: string) => {
-    await deleteTruck(plate, currentUser?.name || 'System');
+    await deleteTruck(plate, currentUser?.name || 'System', currentUser?.id);
     await refreshTable('vehicles');
   };
 
@@ -335,7 +353,7 @@ export function useAppDataMutations({
   };
 
   const handleDeleteWarehouse = async (id: string, name: string) => {
-    await deleteWarehouse(id, name, currentUser?.name || 'System');
+    await deleteWarehouse(id, name, currentUser?.name || 'System', currentUser?.id);
     await refreshTable('warehouses');
   };
 

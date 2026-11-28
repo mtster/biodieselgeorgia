@@ -32,7 +32,7 @@ export function VendorBulkDeleteModal({
             <strong className="font-semibold text-gray-800">
               {selectedCount} {t("selected suppliers")}
             </strong>
-            ? {t("This action cannot be undone.")}
+            ?
           </p>
         </div>
         <div className="flex gap-2.5 font-sans pt-2 select-none">
@@ -41,14 +41,14 @@ export function VendorBulkDeleteModal({
             onClick={onClose}
             className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
           >
-            {t("No, Keep Them")}
+            {t("Cancel")}
           </button>
           <button
             type="button"
             onClick={onConfirm}
             className="flex-1 py-2.5 px-4 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs transition cursor-pointer shadow-sm"
           >
-            {t("Yes, Delete")}
+            {t("Delete")}
           </button>
         </div>
       </div>

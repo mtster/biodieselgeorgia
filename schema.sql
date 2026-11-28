@@ -325,11 +325,19 @@ CREATE INDEX IF NOT EXISTS idx_communications_responsible_user_id ON public.comm
 CREATE TABLE IF NOT EXISTS public.change_history (
     id TEXT PRIMARY KEY,
     date_time TIMESTAMPTZ DEFAULT NOW(),
-    employee_name TEXT NOT NULL,
+    actor_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+    employee_name TEXT,
+    entity_type TEXT,
+    entity_id TEXT,
+    action TEXT,
     operation TEXT NOT NULL,
     field_name TEXT,
     old_value TEXT,
-    new_value TEXT
+    new_value TEXT,
+    changes JSONB,
+    metadata JSONB,
+    summary TEXT,
+    is_reverted BOOLEAN DEFAULT false
 );
 
 -- Functional system utility to add custom columns dynamically on the vendors table
@@ -1045,6 +1053,10 @@ CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders (status);
 CREATE INDEX IF NOT EXISTS idx_orders_vendor_date_desc ON public.orders (vendor_id, order_date DESC) WHERE is_deleted = false;
 CREATE INDEX IF NOT EXISTS idx_communications_vendor ON public.communications (vendor_id);
 CREATE INDEX IF NOT EXISTS idx_change_history_date ON public.change_history (date_time DESC);
+CREATE INDEX IF NOT EXISTS idx_change_history_actor_date ON public.change_history (actor_id, date_time DESC);
+CREATE INDEX IF NOT EXISTS idx_change_history_entity_date ON public.change_history (entity_type, date_time DESC);
+CREATE INDEX IF NOT EXISTS idx_change_history_action_date ON public.change_history (action, date_time DESC);
+CREATE INDEX IF NOT EXISTS idx_change_history_entity_lookup ON public.change_history (entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_vendor_contacts_vendor_id ON public.vendor_contacts (vendor_id);
 CREATE INDEX IF NOT EXISTS idx_vendor_contacts_is_deleted ON public.vendor_contacts (is_deleted);
 CREATE INDEX IF NOT EXISTS idx_vendor_contacts_sort_order ON public.vendor_contacts (sort_order);

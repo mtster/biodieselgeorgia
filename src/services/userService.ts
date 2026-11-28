@@ -1,6 +1,6 @@
-import { User } from '../types';
+import { User, AuditFieldDiff } from '../types';
 import { getLocal, setLocal } from './localStorage';
-import { trackChange } from './historyService';
+import { logAuditEvent, diffAuditFields, diffUserPermissions } from './historyService';
 import { isSupabaseConfigured, supabase } from '../lib/db';
 import { notifyDbChange } from '../lib/realtime';
 import { appCache } from '../utils/cache';
@@ -9,6 +9,16 @@ import { KEY_USERS, DEFAULT_USERS, PaginatedUsersResult, decodeProfile } from '.
 
 export { KEY_USERS, DEFAULT_USERS, decodeProfile };
 export type { PaginatedUsersResult };
+
+const USER_AUDIT_FIELDS = [
+  'name',
+  'email',
+  'personal_id',
+  'phone',
+  'role',
+  'warehouse_id',
+  'is_blocked',
+];
 
 export async function getUsersPaginated(
   limit: number = 12,
@@ -97,11 +107,30 @@ export async function getUsers(): Promise<User[]> {
   return getLocal<User[]>(KEY_USERS, DEFAULT_USERS);
 }
 
-export async function saveUser(user: User, loggerName: string): Promise<User> {
+export async function saveUser(user: User, _loggerName: string, options?: { skipAudit?: boolean }): Promise<User> {
   let finalUser = { ...user };
   const isValidUuid = (val?: string | null): boolean => Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
   const isNew = !user.id || user.id.length < 10 || !isValidUuid(user.id);
   const isDriverOrAssistant = user.role === 'driver' || user.role === 'driver_assistant';
+
+  let previousProfile: Record<string, any> | null = null;
+  if (!isNew && !options?.skipAudit) {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data: prevRow } = await supabase
+          .from('profiles')
+          .select('name, email, personal_id, phone, role, warehouse_id, is_blocked, permissions')
+          .eq('id', user.id)
+          .maybeSingle();
+        previousProfile = prevRow ? decodeProfile(prevRow) : null;
+      } catch {
+        previousProfile = null;
+      }
+    } else {
+      const localList = getLocal<User[]>(KEY_USERS, DEFAULT_USERS);
+      previousProfile = localList.find(u => u.id === user.id) || null;
+    }
+  }
 
   if (isSupabaseConfigured && supabase) {
     try {
@@ -369,20 +398,46 @@ export async function saveUser(user: User, loggerName: string): Promise<User> {
   appCache.clear('users_');
   appCache.clear('count_users_');
 
+  const decodedFinal = decodeProfile(finalUser);
   const list = getLocal<User[]>(KEY_USERS, DEFAULT_USERS);
   if (isNew) {
-    setLocal(KEY_USERS, [...list, decodeProfile(finalUser)]);
-    await trackChange(loggerName, 'User added', 'Name', '', finalUser.name);
+    setLocal(KEY_USERS, [...list, decodedFinal]);
   } else {
-    setLocal(KEY_USERS, list.map(item => item.id === finalUser.id ? decodeProfile(finalUser) : item));
-    await trackChange(loggerName, 'User updated', 'Name', '', finalUser.name);
+    setLocal(KEY_USERS, list.map(item => item.id === decodedFinal.id ? decodedFinal : item));
   }
 
-  notifyDbChange('profiles', isNew ? 'CREATE' : 'UPDATE', finalUser.id);
-  return decodeProfile(finalUser);
+  if (!options?.skipAudit) {
+    if (isNew) {
+      logAuditEvent({
+        entityType: 'user',
+        entityId: decodedFinal.id,
+        action: 'create',
+      });
+    } else if (previousProfile) {
+      const diffs = diffAuditFields(previousProfile, decodedFinal, USER_AUDIT_FIELDS) || {};
+      const permDiff = diffUserPermissions(previousProfile.permissions, decodedFinal.permissions);
+      if (permDiff) {
+        diffs.permissions = permDiff;
+      }
+      if (user.password && user.password.trim()) {
+        diffs.password = { old: null, new: '__changed__' };
+      }
+      if (Object.keys(diffs).length > 0) {
+        logAuditEvent({
+          entityType: 'user',
+          entityId: decodedFinal.id,
+          action: 'update',
+          changes: diffs,
+        });
+      }
+    }
+  }
+
+  notifyDbChange('profiles', isNew ? 'CREATE' : 'UPDATE', decodedFinal.id);
+  return decodedFinal;
 }
 
-export async function deleteUser(id: string, name: string, loggerName: string, currentUserRole?: string): Promise<boolean> {
+export async function deleteUser(id: string, _name: string, _loggerName: string, currentUserRole?: string): Promise<boolean> {
   const list = getLocal<User[]>(KEY_USERS, DEFAULT_USERS);
   const target = list.find(item => item.id === id);
   if (target?.role === 'admin' && currentUserRole && currentUserRole !== 'admin') {
@@ -474,7 +529,11 @@ export async function deleteUser(id: string, name: string, loggerName: string, c
   appCache.clear('count_users_');
 
   setLocal(KEY_USERS, list.filter(item => item.id !== id));
-  await trackChange(loggerName, 'User deleted', 'Name', name, '');
+  logAuditEvent({
+    entityType: 'user',
+    entityId: id,
+    action: 'delete',
+  });
   notifyDbChange('profiles', 'DELETE', id);
   return true;
 }

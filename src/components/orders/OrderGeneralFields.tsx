@@ -2,7 +2,7 @@ import React from 'react';
 import { Order, Vendor, Warehouse, VendorContact } from '../../types';
 import SupplierAutocomplete from './SupplierAutocomplete';
 import { FormInput, FormSelect } from '../FormInput';
-import { t, formatPhone } from '../../utils/lang';
+import { t, formatPhone, translateContactPosition } from '../../utils/lang';
 
 interface OrderGeneralFieldsProps {
   editingOrder: Order;
@@ -95,7 +95,8 @@ export const OrderGeneralFields: React.FC<OrderGeneralFieldsProps> = ({
         >
           <option value="" disabled>{t("Select contact...")}</option>
           {contactsList.map(c => {
-            const posStr = c.position ? ` - ${t(c.position)}` : '';
+            const posLabel = translateContactPosition(c.position);
+            const posStr = posLabel ? ` - ${posLabel}` : '';
             const phoneStr = c.phone ? ` (${formatPhone(c.phone)})` : '';
             return (
               <option key={c.id} value={c.id}>

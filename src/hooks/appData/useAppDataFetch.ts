@@ -6,7 +6,8 @@ import {
 import { 
   getUsers, getVendors, getOrders, getActiveOrdersCount,
   getCommunications, getVehicles as getTrucks, getChangeHistory,
-  getWarehouses, getCities, getDistricts, getDirections
+  getWarehouses, getCities, getDistricts, getDirections,
+  setCurrentAuditActorId
 } from '../../lib/db';
 import { onRealtimeDbChange } from '../../lib/realtime';
 import { 
@@ -48,6 +49,9 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
   useEffect(() => {
     vendorsRef.current = vendors;
   }, [vendors]);
+  useEffect(() => {
+    setCurrentAuditActorId(currentUser?.id || null);
+  }, [currentUser?.id]);
 
   // Sync data function
   const refreshAllData = async () => {
@@ -89,11 +93,11 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
       }
 
       // 3. Full management system data sync for admin / managers (clean, lightweight initial load)
-      const [usrs, activeOrdCount, trks, hist, whs, cts, dsts, dirs] = await Promise.all([
+      // Note: Change History is loaded strictly on-demand via React Query in HistoryView.
+      const [usrs, activeOrdCount, trks, whs, cts, dsts, dirs] = await Promise.all([
         getUsers(),
         getActiveOrdersCount(currentUser),
         getTrucks(),
-        getChangeHistory(50, 0),
         getWarehouses(),
         getCities(),
         getDistricts(),
@@ -107,7 +111,7 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
       setActiveOrdersCount(activeOrdCount);
       setCommunications([]);
       setTrucks(trks);
-      setChangeHistory(hist);
+      setChangeHistory([]);
       setWarehouses(whs);
       setCities(cts);
       setDistricts(dsts);
@@ -137,7 +141,7 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
   };
 
   // Targeted sync data function
-  const refreshTable = async (table?: string) => {
+  const refreshTable = async (table?: string, meta?: { affectsActiveOrderCount?: boolean }) => {
     try {
       if (!table) {
         await refreshAllData();
@@ -198,16 +202,17 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
         const usrs = await getUsers();
         setUsers(usrs);
       } else if (t === 'orders') {
-        const activeOrdCount = await getActiveOrdersCount(currentUser);
-        setActiveOrdersCount(activeOrdCount);
+        if (meta?.affectsActiveOrderCount !== false) {
+          const activeOrdCount = await getActiveOrdersCount(currentUser);
+          setActiveOrdersCount(activeOrdCount);
+        }
       } else if (t === 'vendors') {
         // VendorsView is paginated (12/page) and cache invalidation is handled via queryClient
       } else if (t === 'communications' || t === 'vendor_communications') {
-        const comms = await getCommunications(12);
-        setCommunications(comms);
+        // CommunicationsView is paginated (12/page) via React Query, DashboardView reloads its own reminders,
+        // and local state is updated directly by mutations
       } else if (t === 'change_history') {
-        const hist = await getChangeHistory(50, 0);
-        setChangeHistory(hist);
+        // HistoryView loads paginated data on-demand via React Query (['change_history'])
       }
     } catch (e) {
       console.error(`Error refreshing table ${table}:`, e);
@@ -222,14 +227,26 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
       }
       // Listen for database broadcasts and live changes across the system
       const refreshTimers: Record<string, NodeJS.Timeout> = {};
+      const pendingOrderAffectsCount: { current: boolean } = { current: false };
 
-      const unsubscribe = onRealtimeDbChange((table) => {
+      const unsubscribe = onRealtimeDbChange((table, _action, _recordId, meta) => {
         const t = (table || '').toLowerCase();
+        if (t === 'orders') {
+          if (meta?.affectsActiveOrderCount !== false) {
+            pendingOrderAffectsCount.current = true;
+          } else if (!refreshTimers[t]) {
+            pendingOrderAffectsCount.current = false;
+          }
+        }
         if (refreshTimers[t]) {
           clearTimeout(refreshTimers[t]);
         }
         refreshTimers[t] = setTimeout(() => {
-          refreshTable(table);
+          const nextMeta = t === 'orders' ? { affectsActiveOrderCount: pendingOrderAffectsCount.current } : meta;
+          if (t === 'orders') {
+            pendingOrderAffectsCount.current = false;
+          }
+          refreshTable(table, nextMeta);
           delete refreshTimers[t];
         }, 200);
       });

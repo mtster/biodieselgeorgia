@@ -7,6 +7,7 @@ import * as XLSX from 'xlsx';
 import { saveCity, saveDistrict, saveDirection, saveWarehouse } from '../../services/lookupService';
 import { saveUser } from '../../services/userService';
 import { saveVendor, getVendors, generateUuid } from '../../services/vendorService';
+import { logAuditEvent } from '../../services/historyService';
 import { City, District, Direction, User, Vendor, Warehouse } from '../../types';
 import { isSupabaseConfigured, supabase } from '../../lib/db';
 
@@ -111,14 +112,7 @@ const normalizationMapping: Record<string, string> = {
   "ოპერაციებისმენეჯერი": "operator",
   "ოპერატორი": "operator",
 
-  // Comments / others
-  "შენიშვნა/მთავარიკომენტარი": "comment_cell",
-  "შენიშვნა": "comment_cell",
-  "კომენტარი": "comment_cell",
-  "ბოლოგატანა": "last_pickup_cell",
-  "მოკითხვისდრო": "contact_time_cell",
-  "კომენტარიმაისი": "may_comments_cell",
-  "კომენტარიაპრილი": "april_comments_cell",
+  // Status
   "სტატუსი": "status"
 };
 
@@ -319,11 +313,6 @@ export default function VendorImportModal({
             status: val('status') || 'Active',
             contact_cell: val('contact_cell'),
             accountant_cell: val('accountant_cell'),
-            comment_cell: val('comment_cell'),
-            last_pickup_cell: val('last_pickup_cell'),
-            contact_time_cell: val('contact_time_cell'),
-            may_comments_cell: val('may_comments_cell'),
-            april_comments_cell: val('april_comments_cell'),
             manager: val('manager'),
             operator: val('operator')
           };
@@ -534,7 +523,7 @@ export default function VendorImportModal({
             name: cityName,
             created_by: 'import',
             is_deleted: false
-          }, 'import');
+          }, 'import', currentUser?.id, { skipAudit: true });
           resolvedCityIds[cityName.trim().toLowerCase()] = savedC.id;
           resolvedCityIds[cityName.trim()] = savedC.id;
           newCitiesList.push(savedC);
@@ -558,7 +547,7 @@ export default function VendorImportModal({
               city_id: cityId,
               name: distTrim,
               created_by: 'import'
-            }, 'import');
+            }, 'import', currentUser?.id, { skipAudit: true });
             resolvedDistrictIds[`${cityId}::${distLower}`] = savedD.id;
             resolvedDistrictIds[distLower] = savedD.id;
             resolvedDistrictIds[distTrim] = savedD.id;
@@ -577,7 +566,7 @@ export default function VendorImportModal({
             name: dirName,
             created_by: 'import',
             is_deleted: false
-          }, 'import');
+          }, 'import', currentUser?.id, { skipAudit: true });
           resolvedDirectionIds[dirName.trim().toLowerCase()] = savedDir.id;
           resolvedDirectionIds[dirName.trim()] = savedDir.id;
           newDirectionsList.push(savedDir);
@@ -594,7 +583,7 @@ export default function VendorImportModal({
             name: whName,
             created_by: 'import',
             is_deleted: false
-          }, 'import');
+          }, 'import', currentUser?.id, { skipAudit: true });
           resolvedWarehouseIds[whName.trim().toLowerCase()] = savedWh.id;
           resolvedWarehouseIds[whName.trim()] = savedWh.id;
           newWarehousesList.push(savedWh);
@@ -646,7 +635,7 @@ export default function VendorImportModal({
         created_at: new Date().toISOString()
       };
 
-      const createdUser = await saveUser(userPayload, 'import');
+      const createdUser = await saveUser(userPayload, 'import', { skipAudit: true });
       
       setManagerResolutionMap(prev => ({
         ...prev,
@@ -744,7 +733,7 @@ export default function VendorImportModal({
           const cLower = rawCity.toLowerCase();
           resolvedCId = effectiveCityMap[cLower] || effectiveCityMap[rawCity] || '';
           if (!resolvedCId) {
-            const savedC = await saveCity({ id: '', name: rawCity, created_by: 'import', is_deleted: false }, 'import');
+            const savedC = await saveCity({ id: '', name: rawCity, created_by: 'import', is_deleted: false }, 'import', currentUser?.id, { skipAudit: true });
             resolvedCId = savedC.id;
             effectiveCityMap[cLower] = savedC.id;
             effectiveCityMap[rawCity] = savedC.id;
@@ -765,7 +754,7 @@ export default function VendorImportModal({
             if (existingD) {
               resolvedDId = existingD.id;
             } else if (resolvedCId) {
-              const savedD = await saveDistrict({ id: '', city_id: resolvedCId, name: rawDistrict, created_by: 'import' }, 'import');
+              const savedD = await saveDistrict({ id: '', city_id: resolvedCId, name: rawDistrict, created_by: 'import' }, 'import', currentUser?.id, { skipAudit: true });
               resolvedDId = savedD.id;
               knownDistricts.push(savedD);
               createdDistrictsBatch.push(savedD);
@@ -783,7 +772,7 @@ export default function VendorImportModal({
           const dirLower = rawDir.toLowerCase();
           let resolvedDirId = effectiveDirectionMap[dirLower] || effectiveDirectionMap[rawDir] || '';
           if (!resolvedDirId) {
-            const savedDir = await saveDirection({ id: '', name: rawDir, created_by: 'import', is_deleted: false }, 'import');
+            const savedDir = await saveDirection({ id: '', name: rawDir, created_by: 'import', is_deleted: false }, 'import', currentUser?.id, { skipAudit: true });
             resolvedDirId = savedDir.id;
             effectiveDirectionMap[dirLower] = savedDir.id;
             effectiveDirectionMap[rawDir] = savedDir.id;
@@ -806,12 +795,7 @@ export default function VendorImportModal({
         const payloadRows = batchRows.map(r => ({
           row_id: r.row_id,
           contact_cell: r.contact_cell || '',
-          accountant_cell: r.accountant_cell || '',
-          comment_cell: r.comment_cell || '',
-          last_pickup_cell: r.last_pickup_cell || '',
-          contact_time_cell: r.contact_time_cell || '',
-          may_comments_cell: r.may_comments_cell || '',
-          april_comments_cell: r.april_comments_cell || ''
+          accountant_cell: r.accountant_cell || ''
         }));
 
         let geminiParsedList: any[] = [];
@@ -895,12 +879,7 @@ export default function VendorImportModal({
             is_deleted: false
           }));
 
-          const commentsList = (aiExtract.comments || []).map((cm: any, cmIdx: number) => ({
-            id: generateUuid(),
-            comment: cm.comment || 'კომენტარი',
-            date: cm.date || new Date().toISOString().split('T')[0],
-            user_id: currentUser.id
-          }));
+          const commentsList: Vendor['comments'] = [];
 
           const newVendorId = generateUuid();
           const cleanCode = (row.company_code || '').toString().trim();
@@ -934,7 +913,7 @@ export default function VendorImportModal({
           };
 
           try {
-            await saveVendor(finalVendor, 'import');
+            await saveVendor(finalVendor, 'import', currentUser?.id, currentUser?.role, { skipAudit: true });
             importCount++;
             contactsCount += contactsList.length;
             commentsCount += commentsList.length;
@@ -944,6 +923,18 @@ export default function VendorImportModal({
         }));
 
         setProcessedRows(prev => Math.min(prev + batchRows.length, rowsToImport.length));
+      }
+
+      if (importCount > 0) {
+        logAuditEvent({
+          entityType: 'vendor',
+          action: 'import',
+          actorId: currentUser?.id,
+          metadata: {
+            count: importCount,
+            contacts_count: contactsCount,
+          },
+        });
       }
 
       setImportResults({ vendors: importCount, contacts: contactsCount, comments: commentsCount });

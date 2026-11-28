@@ -402,13 +402,14 @@ const GEORGIAN_DICTIONARY: Record<string, string> = {
   "Type to search supplier...": "ჩაწერეთ მომწოდებლის მოსაძებნად...",
   "Comment": "კომენტარი",
   "e.g. Phone call completed, promised dispatch on Monday...": "მაგ: სატელეფონო საუბარი შედგა, დაგვპირდა გამოგზავნას ორშაბათს...",
-  "Delete Log Entry": "ჩანაწერის წაშლა",
-  "Are you sure you want to delete this communication log entry? This operation is permanent.": "დარწმუნებული ხართ, რომ გსურთ ამ ჩანაწერის წაშლა? ეს ოპერაცია შეუქცევადია.",
-  "Confirm Bulk Logs Deleted": "კომუნიკაციების ჯგუფური წაშლის დადასტურება",
-  "Confirm Bulk Communications Deleted": "კომუნიკაციების ჯგუფური წაშლის დადასტურება",
-  "Confirm Bulk Suppliers Deleted": "მომწოდებლების ჯგუფური წაშლის დადასტურება",
-  "Confirm Bulk Deletion": "მომწოდებლების ჯგუფური წაშლის დადასტურება",
-  "Confirm Bulk Orders Deleted": "შერჩეული შეკვეთების წაშლა",
+  "Delete Log Entry": "კომუნიკაციის წაშლა",
+  "Are you sure you want to delete this communication log entry?": "დარწმუნებული ხართ, რომ გსურთ ამ ჩანაწერის წაშლა?",
+  "Are you sure you want to delete this communication log entry? This operation is permanent.": "დარწმუნებული ხართ, რომ გსურთ ამ ჩანაწერის წაშლა?",
+  "Confirm Bulk Logs Deleted": "არჩეული კომუნიკაციების წაშლა",
+  "Confirm Bulk Communications Deleted": "არჩეული კომუნიკაციების წაშლა",
+  "Confirm Bulk Suppliers Deleted": "არჩეული მომწოდებლების წაშლა",
+  "Confirm Bulk Deletion": "არჩეული მომწოდებლების წაშლა",
+  "Confirm Bulk Orders Deleted": "არჩეული შეკვეთების წაშლა",
   "Delete Order": "შეკვეთის წაშლა",
   "No, Keep Them": "არა, დატოვება",
   "Please enter a comment": "გთხოვთ შეიყვანოთ კომენტარი",
@@ -913,6 +914,38 @@ export function t(key: string): string {
 
   // Fallback to dictionary
   return GEORGIAN_DICTIONARY[key] || key;
+}
+
+const CONTACT_POSITION_LABELS: Record<string, string> = {
+  director: 'დირექტორი',
+  manager: 'მენეჯერი',
+  object_number: 'ობიექტის ნომერი',
+  'object number': 'ობიექტის ნომერი',
+  accountant: 'ბუღალტერი',
+  cook: 'მზარეული',
+  other: 'სხვა',
+  operator: 'ოპერატორი',
+  driver: 'მძღოლი',
+  assistant: 'დამხმარე',
+  driver_assistant: 'მძღოლის დამხმარე',
+  warehouse_manager: 'საწყობის მენეჯერი',
+  purchasing_head: 'შესყიდვების ჯგუფის ხელმძღვანელი',
+};
+
+export function translateContactPosition(position?: string | null): string {
+  if (!position) return '';
+  const trimmed = String(position).trim();
+  if (!trimmed) return '';
+  if (/[\u10A0-\u10FF]/.test(trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (CONTACT_POSITION_LABELS[lower]) {
+    return CONTACT_POSITION_LABELS[lower];
+  }
+  const translated = t(trimmed);
+  if (translated !== trimmed) return translated;
+  const spaced = trimmed.replace(/_/g, ' ');
+  const translatedSpaced = t(spaced);
+  return translatedSpaced !== spaced ? translatedSpaced : spaced;
 }
 
 export function formatDate(dateString: string | Date | undefined | null): string {

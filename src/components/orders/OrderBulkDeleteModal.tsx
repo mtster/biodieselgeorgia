@@ -34,7 +34,7 @@ export function OrderBulkDeleteModal({
               <span>
                 დარწმუნებული ხართ, რომ გსურთ{' '}
                 <strong className="font-semibold text-gray-800">"{vendorName}"</strong>
-                -ს შეკვეთის წაშლა? {t("This action cannot be undone.")}
+                -ს შეკვეთის წაშლა?
               </span>
             ) : (
               <span>
@@ -42,7 +42,7 @@ export function OrderBulkDeleteModal({
                 <strong className="font-semibold text-gray-800">
                   {selectedCount} {t("selected orders")}
                 </strong>
-                ? {t("This action cannot be undone.")}
+                ?
               </span>
             )}
           </p>
@@ -53,14 +53,14 @@ export function OrderBulkDeleteModal({
             onClick={onClose}
             className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
           >
-            {t("No, Keep Them")}
+            {t("Cancel")}
           </button>
           <button
             type="button"
             onClick={onConfirm}
             className="flex-1 py-2.5 px-4 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs transition cursor-pointer shadow-sm"
           >
-            {t("Yes, Delete")}
+            {t("Delete")}
           </button>
         </div>
       </div>

@@ -18,6 +18,7 @@ import { VendorBulkDeleteModal } from '../vendors/VendorBulkDeleteModal';
 import { useVendorsViewState } from '../vendors/useVendorsViewState';
 import { exportAllVendorsToExcel } from '../../services/vendorExportService';
 import { verifyUserRoleAllowed } from '../../utils/jwtAuth';
+import type { SaveVendorOptions } from '../../services/vendorService';
 import { ShieldAlert } from 'lucide-react';
 
 interface Props {
@@ -28,7 +29,7 @@ interface Props {
   districts: District[];
   directions: Direction[];
   currentUser: User;
-  onSave: (vendor: Vendor) => void;
+  onSave: (vendor: Vendor, saveOptions?: SaveVendorOptions) => Promise<any> | void;
   onDelete: (id: string, tradeName: string) => void;
 
   onAddCity?: (name: string) => void;
@@ -36,8 +37,8 @@ interface Props {
   onAddWarehouse?: (name: string) => void;
 
   communications?: Communication[];
-  onSaveCommunication?: (comm: Communication) => Promise<void> | void;
-  onDeleteCommunication?: (id: string) => Promise<void> | void;
+  onSaveCommunication?: (comm: Communication, options?: any) => Promise<any> | void;
+  onDeleteCommunication?: (id: string, metadataHint?: { vendor_id?: string | null; type?: string | null }) => Promise<void> | void;
   initialVendorId?: string;
   initialVendor?: Vendor;
   onClearInitialVendorId?: () => void;

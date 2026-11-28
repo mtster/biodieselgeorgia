@@ -17,9 +17,9 @@ export function usePaginatedHistory(
     startDate?: string;
     endDate?: string;
     searchTerm?: string;
-    selectedUser?: string;
-    selectedOperation?: string;
-    selectedField?: string;
+    actorId?: string;
+    entityType?: string;
+    action?: string;
   },
   currentUser: User | null
 ) {
@@ -31,12 +31,7 @@ export function usePaginatedHistory(
     queryFn: () => getChangeHistoryPaginated(
       12,
       (page - 1) * 12,
-      filters.startDate,
-      filters.endDate,
-      filters.searchTerm,
-      filters.selectedUser,
-      filters.selectedOperation,
-      filters.selectedField
+      filters
     ),
     enabled: isAllowed && !!currentUser,
     placeholderData: (previousData, previousQuery) => {

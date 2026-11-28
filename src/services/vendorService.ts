@@ -1,10 +1,45 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { Vendor, VendorContact, City, District, Communication } from '../types';
-import { trackChange } from './historyService';
+import { Vendor, VendorContact, City, District, Communication, AuditFieldDiff } from '../types';
+import { logAuditEvent, diffAuditFields, diffNotesOrComments, diffVendorContacts } from './historyService';
 import { KEY_VENDORS, KEY_CITIES, KEY_DISTRICTS, KEY_COMMUNICATIONS, getLocal, setLocal } from './localStorage';
 import { appCache } from '../utils/cache';
-import { notifyDbChange } from '../lib/realtime';
+import { notifyDbChange, patchVendorInQueryCaches } from '../lib/realtime';
 import { sanitizePostgrestSearchTerm } from '../utils/sanitize';
+
+export interface SaveVendorOptions {
+  skipAudit?: boolean;
+  isNew?: boolean;
+  vendorRowChanged?: boolean;
+  contactsChanged?: boolean;
+  previousVendor?: Vendor | null;
+  previousContacts?: VendorContact[] | null;
+}
+
+const VENDOR_AUDIT_FIELDS = [
+  'trade_name',
+  'company_name',
+  'id_code',
+  'company_code',
+  'price_per_liter',
+  'status',
+  'city',
+  'district',
+  'direction_id',
+  'warehouse_id',
+  'address',
+  'bank_account',
+  'manager_id',
+  'operator_id',
+  'barrels_amount',
+  'overdue_threshold_days',
+  'working_hours',
+  'email',
+  'is_planned',
+  'planned_weekday',
+  'frequency_weeks',
+  'tanks_to_bring',
+  'tanks_to_leave',
+];
 
 export { KEY_VENDORS };
 
@@ -281,69 +316,154 @@ export async function getVendorContactsPaginated(
   }
 }
 
-// Save/update all contacts for a specific vendor
-export async function saveVendorContacts(vendorId: string, contacts: VendorContact[], currentUserId?: string): Promise<void> {
-  notifyDbChange('vendor_contacts', 'UPDATE', vendorId);
+function normalizeContactForCompare(c: Partial<VendorContact>, fallbackSortOrder: number) {
+  return {
+    name: (c.name || '').trim(),
+    phone: (c.phone || '').trim(),
+    position: (c.position || 'other').toString(),
+    note: (c.note || '').trim(),
+    email: (c.email || '').trim(),
+    is_default: !!(c.is_default === true || (c.is_default as any) === 'true'),
+    is_active: c.is_active !== false,
+    sort_order: typeof c.sort_order === 'number' && !isNaN(c.sort_order) ? c.sort_order : fallbackSortOrder,
+  };
+}
+
+// Save/update contacts for a specific vendor (only writes added, modified, or deleted contacts)
+export async function saveVendorContacts(
+  vendorId: string,
+  contacts: VendorContact[],
+  currentUserId?: string,
+  options?: {
+    skipAudit?: boolean;
+    previousContacts?: Partial<VendorContact>[] | null;
+    skipNotify?: boolean;
+  }
+): Promise<void> {
   appCache.clear('contacts_');
-  appCache.clear('vendor_contacts_');
   appCache.clear('count_vendor_contacts_');
 
   // Ensure contacts are properly sorted with primary first before saving
   const sortedContacts = sortVendorContacts(contacts);
+  const normalizedPayloads = sortedContacts.map((c, idx) => ({
+    id: c.id || generateUuid(),
+    vendor_id: vendorId,
+    name: c.name || '',
+    phone: c.phone || '',
+    position: c.position || 'other',
+    note: c.note || '',
+    email: c.email || '',
+    is_default: !!(c.is_default === true || (c.is_default as any) === 'true'),
+    is_active: c.is_active !== false,
+    sort_order: typeof c.sort_order === 'number' && !isNaN(c.sort_order) ? c.sort_order : (sortedContacts.length - idx),
+    created_by: cleanUserUuid(c.created_by || currentUserId) || null,
+    is_deleted: false
+  }));
+
+  let previousContactsForDiff: Partial<VendorContact>[] | null =
+    options?.previousContacts !== undefined ? options.previousContacts : null;
 
   if (isSupabaseConfigured && supabase) {
     try {
-      // Find contacts currently in DB to detect which ones were deleted
-      const { data: currentDb } = await supabase.from('vendor_contacts').select('id').eq('vendor_id', vendorId).eq('is_deleted', false);
-      const incomingIds = sortedContacts.map(c => c.id).filter(Boolean);
-      
-      if (currentDb && currentDb.length > 0) {
-        const deletedIds = currentDb.filter(c => !incomingIds.includes(c.id)).map(c => c.id);
-        if (deletedIds.length > 0) {
-          await supabase.from('vendor_contacts').update({ is_deleted: true }).in('id', deletedIds);
-        }
+      // Only query DB for existing contacts if caller did not supply a reliable previousContacts snapshot
+      if (previousContactsForDiff === null) {
+        const { data: currentDb } = await supabase
+          .from('vendor_contacts')
+          .select('id, name, phone, position, note, email, is_default, is_active, sort_order')
+          .eq('vendor_id', vendorId)
+          .eq('is_deleted', false);
+        previousContactsForDiff = (currentDb as Partial<VendorContact>[]) || [];
       }
 
-      // Upsert current list
-      if (sortedContacts.length > 0) {
-        const payloads = sortedContacts.map((c, idx) => ({
-          id: c.id || generateUuid(),
-          vendor_id: vendorId,
-          name: c.name || '',
-          phone: c.phone || '',
-          position: c.position || 'other',
-          note: c.note || '',
-          email: c.email || '',
-          is_default: !!(c.is_default === true || (c.is_default as any) === 'true'),
-          is_active: c.is_active !== false,
-          sort_order: typeof c.sort_order === 'number' && !isNaN(c.sort_order) ? c.sort_order : (sortedContacts.length - idx),
-          created_by: cleanUserUuid(c.created_by || currentUserId) || null,
-          is_deleted: false
-        }));
+      const prevById = new Map<string, Partial<VendorContact>>();
+      previousContactsForDiff.forEach(c => {
+        if (c.id) prevById.set(c.id, c);
+      });
 
-        const { error } = await supabase.from('vendor_contacts').upsert(payloads, { onConflict: 'id' });
-        if (error) {
-          console.error('Supabase saveVendorContacts upsert error:', error);
-          throw error;
-        }
+      const incomingIdSet = new Set(normalizedPayloads.map(c => c.id));
+      const deletedIds = previousContactsForDiff
+        .filter(c => c.id && !incomingIdSet.has(c.id))
+        .map(c => c.id as string);
+
+      // Only upsert contacts that are new or have at least one changed field
+      const changedOrNewPayloads = normalizedPayloads.filter((payload, idx) => {
+        const prev = prevById.get(payload.id);
+        if (!prev) return true;
+        const prevNorm = normalizeContactForCompare(prev, normalizedPayloads.length - idx);
+        const nextNorm = normalizeContactForCompare(payload, payload.sort_order);
+        return (
+          prevNorm.name !== nextNorm.name ||
+          prevNorm.phone !== nextNorm.phone ||
+          prevNorm.position !== nextNorm.position ||
+          prevNorm.note !== nextNorm.note ||
+          prevNorm.email !== nextNorm.email ||
+          prevNorm.is_default !== nextNorm.is_default ||
+          prevNorm.is_active !== nextNorm.is_active ||
+          prevNorm.sort_order !== nextNorm.sort_order
+        );
+      });
+
+      const dbOps: Promise<any>[] = [];
+      if (deletedIds.length > 0) {
+        dbOps.push(
+          Promise.resolve(supabase.from('vendor_contacts').update({ is_deleted: true }).in('id', deletedIds))
+        );
+      }
+      if (changedOrNewPayloads.length > 0) {
+        dbOps.push(
+          Promise.resolve(supabase.from('vendor_contacts').upsert(changedOrNewPayloads, { onConflict: 'id' })).then(({ error }) => {
+            if (error) {
+              console.error('Supabase saveVendorContacts upsert error:', error);
+              throw error;
+            }
+          })
+        );
+      }
+      if (dbOps.length > 0) {
+        await Promise.all(dbOps);
       }
     } catch (e) {
       console.error('Supabase saveVendorContacts failed', e);
       throw e;
     }
+  } else if (!options?.skipAudit && previousContactsForDiff === null) {
+    const localExisting = getLocal<VendorContact[]>('local_vendor_contacts', []);
+    previousContactsForDiff = localExisting.filter(c => c.vendor_id === vendorId && !c.is_deleted);
   }
+
+  // Update in-memory cache directly for this vendor (and clear paginated contact pages)
+  const updatedLocalContacts: VendorContact[] = sortedContacts.map((c, idx) => ({
+    ...c,
+    id: normalizedPayloads[idx].id,
+    vendor_id: vendorId,
+    is_default: normalizedPayloads[idx].is_default,
+    is_active: normalizedPayloads[idx].is_active,
+    sort_order: normalizedPayloads[idx].sort_order,
+  }));
+  appCache.clear(`vendor_contacts_${vendorId}_`);
+  appCache.set(`vendor_contacts_${vendorId}`, updatedLocalContacts);
 
   // Local fallback
   const localContacts = getLocal<VendorContact[]>('local_vendor_contacts', []);
   const otherContacts = localContacts.filter(c => c.vendor_id !== vendorId);
-  const updatedPayloads = sortedContacts.map((c, idx) => ({
-    ...c,
-    vendor_id: vendorId,
-    is_default: !!(c.is_default === true || (c.is_default as any) === 'true'),
-    is_active: c.is_active !== false,
-    sort_order: typeof c.sort_order === 'number' && !isNaN(c.sort_order) ? c.sort_order : (sortedContacts.length - idx)
-  }));
-  setLocal('local_vendor_contacts', [...otherContacts, ...updatedPayloads]);
+  setLocal('local_vendor_contacts', [...otherContacts, ...updatedLocalContacts]);
+
+  if (!options?.skipAudit && previousContactsForDiff !== null) {
+    const contactsDiff = diffVendorContacts(previousContactsForDiff, updatedLocalContacts);
+    if (contactsDiff) {
+      logAuditEvent({
+        entityType: 'vendor',
+        entityId: vendorId,
+        action: 'update',
+        actorId: currentUserId,
+        changes: { contacts: contactsDiff },
+      });
+    }
+  }
+
+  if (!options?.skipNotify) {
+    notifyDbChange('vendor_contacts', 'UPDATE', vendorId);
+  }
 }
 
 export interface PaginatedContactsResult {
@@ -543,6 +663,7 @@ export async function getVendorsPaginated(
   },
   options?: {
     includeContacts?: boolean;
+    includeCommunications?: boolean;
   }
 ): Promise<PaginatedVendorsResult> {
   const filterKey = JSON.stringify({ filters: filters || {}, options: options || {} });
@@ -654,29 +775,35 @@ export async function getVendorsPaginated(
         const decoded = data.map(v => decodeVendorCustomFields(v));
         const vendorIds = decoded.map(v => v.id);
         if (vendorIds.length > 0) {
-          let contactsData: VendorContact[] | null = null;
-          let commsData: Communication[] | null = null;
+          const shouldFetchContacts = options?.includeContacts !== false;
+          const shouldFetchComms = options?.includeCommunications !== undefined
+            ? options.includeCommunications
+            : options?.includeContacts !== false;
 
-          if (options?.includeContacts !== false) {
-            const { data: cData } = await supabase
-              .from('vendor_contacts')
-              .select('id, vendor_id, name, phone, position, note, email, is_default, is_active, sort_order')
-              .in('vendor_id', vendorIds)
-              .eq('is_deleted', false);
-            contactsData = (cData as VendorContact[]) || null;
-          }
+          const [contactsRes, commsRes] = await Promise.all([
+            shouldFetchContacts
+              ? supabase
+                  .from('vendor_contacts')
+                  .select('id, vendor_id, name, phone, position, note, email, is_default, is_active, sort_order')
+                  .in('vendor_id', vendorIds)
+                  .eq('is_deleted', false)
+              : Promise.resolve({ data: null }),
+            shouldFetchComms
+              ? supabase
+                  .from('communications')
+                  .select('id, vendor_id, date_time, comment, type, created_by, responsible_user_id, is_completed')
+                  .in('vendor_id', vendorIds)
+                  .eq('is_deleted', false)
+                  .order('date_time', { ascending: false })
+              : Promise.resolve({ data: null }),
+          ]);
 
-          const { data: cmData } = await supabase
-            .from('communications')
-            .select('*')
-            .in('vendor_id', vendorIds)
-            .eq('is_deleted', false)
-            .order('date_time', { ascending: false });
-          commsData = (cmData as Communication[]) || null;
+          const contactsData = (contactsRes.data as VendorContact[] | null) || null;
+          const commsData = (commsRes.data as Communication[] | null) || null;
 
           if (contactsData) {
             decoded.forEach(v => {
-              const vContacts = sortVendorContacts<VendorContact>(contactsData!.filter(c => c.vendor_id === v.id));
+              const vContacts = sortVendorContacts<VendorContact>(contactsData.filter(c => c.vendor_id === v.id));
               v.contacts = vContacts;
               if (v.id) {
                 appCache.set(`vendor_contacts_${v.id}`, vContacts);
@@ -686,7 +813,7 @@ export async function getVendorsPaginated(
 
           if (commsData) {
             decoded.forEach(v => {
-              v.communications = commsData!.filter(c => c.vendor_id === v.id);
+              v.communications = commsData.filter(c => c.vendor_id === v.id);
             });
           }
         }
@@ -1059,40 +1186,109 @@ export async function createDatabaseColumn(columnName: string): Promise<void> {
   }
 }
 
+function areDbValuesEqual(a: any, b: any): boolean {
+  if (a === b) return true;
+  if ((a === null || a === undefined) && (b === null || b === undefined)) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  }
+  return false;
+}
+
+function computeVendorPatchPayload(
+  previousDbPayload: Record<string, any>,
+  nextDbPayload: Record<string, any>
+): Record<string, any> {
+  const patch: Record<string, any> = {};
+  const excludedKeys = new Set(['id', 'created_at', 'created_by']);
+  const allKeys = new Set([...Object.keys(previousDbPayload), ...Object.keys(nextDbPayload)]);
+
+  for (const key of allKeys) {
+    if (excludedKeys.has(key)) continue;
+    const prevVal = previousDbPayload[key];
+    const nextVal = nextDbPayload[key];
+    if (!areDbValuesEqual(prevVal, nextVal)) {
+      patch[key] = nextVal !== undefined ? nextVal : null;
+    }
+  }
+  return patch;
+}
+
 export async function saveVendor(
   vendor: Vendor,
-  loggerName: string,
+  _loggerName: string,
   currentUserId?: string,
-  currentUserRole?: string
+  currentUserRole?: string,
+  options?: SaveVendorOptions
 ): Promise<Vendor> {
   const list = getLocal<Vendor[]>(KEY_VENDORS, []);
-  let isNew = !vendor.id;
+  let isNew = options?.isNew !== undefined ? options.isNew : !vendor.id;
+  let previousDbVendor: Record<string, any> | null =
+    !isNew && options?.previousVendor ? (options.previousVendor as Record<string, any>) : null;
+  let previousDbContacts: Partial<VendorContact>[] | null =
+    options?.previousContacts !== undefined ? options.previousContacts : null;
 
-  // If vendor.id is provided, verify whether this vendor actually exists in DB or local store.
-  // If it does not exist, it MUST be treated as a new vendor (insert) so the vendor record
-  // is inserted into 'vendors' before child records like 'vendor_contacts' reference it.
-  if (!isNew && vendor.id) {
+  const shouldSaveContacts = options?.contactsChanged !== undefined ? options.contactsChanged : true;
+  const shouldUpdateVendorRow = options?.vendorRowChanged !== undefined ? options.vendorRowChanged : true;
+
+  // Only query DB for existence / previous state when caller did not provide a known update snapshot
+  const needsDbPreFetch =
+    !isNew &&
+    Boolean(vendor.id) &&
+    (options?.isNew === undefined ||
+      (!options?.skipAudit && shouldUpdateVendorRow && !previousDbVendor) ||
+      (shouldSaveContacts && !options?.skipAudit && previousDbContacts === null));
+
+  if (needsDbPreFetch && vendor.id) {
     if (isSupabaseConfigured && supabase) {
       try {
-        const { data: existingVendor } = await supabase
-          .from('vendors')
-          .select('id')
-          .eq('id', vendor.id)
-          .maybeSingle();
-        if (!existingVendor) {
-          isNew = true;
+        const needVendorSelect = options?.isNew === undefined || (!options?.skipAudit && shouldUpdateVendorRow && !previousDbVendor);
+        const needContactsSelect = shouldSaveContacts && !options?.skipAudit && previousDbContacts === null;
+
+        const selectCols = options?.skipAudit
+          ? 'id'
+          : 'id, trade_name, company_name, id_code, company_code, price_per_liter, status, city, district, direction_id, warehouse_id, address, bank_account, manager_id, operator_id, overdue_threshold_days, working_hours, email, is_planned, planned_weekday, frequency_weeks, tanks_to_bring, tanks_to_leave, comments, user_id, username, latitude, longitude';
+
+        const [vendorRes, contactsRes] = await Promise.all([
+          needVendorSelect
+            ? supabase.from('vendors').select(selectCols).eq('id', vendor.id).maybeSingle()
+            : Promise.resolve({ data: previousDbVendor }),
+          needContactsSelect
+            ? supabase
+                .from('vendor_contacts')
+                .select('id, name, phone, position, note, email, is_default, is_active, sort_order')
+                .eq('vendor_id', vendor.id)
+                .eq('is_deleted', false)
+            : Promise.resolve({ data: previousDbContacts }),
+        ]);
+
+        if (needVendorSelect) {
+          if (!vendorRes.data) {
+            isNew = true;
+          } else if (!options?.skipAudit) {
+            previousDbVendor = vendorRes.data as Record<string, any>;
+          }
+        }
+        if (needContactsSelect && !isNew) {
+          previousDbContacts = (contactsRes.data as Partial<VendorContact>[]) || [];
         }
       } catch (err) {
         console.warn('Failed to verify vendor existence in Supabase:', err);
-        const existsInLocal = list.some(item => item.id === vendor.id);
-        if (!existsInLocal) {
+        const existingLocal = list.find(item => item.id === vendor.id);
+        if (!existingLocal) {
           isNew = true;
+        } else {
+          if (!previousDbVendor) previousDbVendor = existingLocal;
+          if (previousDbContacts === null) previousDbContacts = existingLocal.contacts || [];
         }
       }
     } else {
-      const existsInLocal = list.some(item => item.id === vendor.id);
-      if (!existsInLocal) {
+      const existingLocal = list.find(item => item.id === vendor.id);
+      if (!existingLocal) {
         isNew = true;
+      } else {
+        if (!previousDbVendor) previousDbVendor = existingLocal;
+        if (previousDbContacts === null) previousDbContacts = existingLocal.contacts || [];
       }
     }
   }
@@ -1113,30 +1309,31 @@ export async function saveVendor(
   };
 
   // Ensure contact lists are clean of old system indicator
-  let cleanContacts = (finalVendor.contacts || []).filter(c => c.name !== "__DYNAMIC_CUSTOM_FIELDS__");
+  const cleanContacts = (finalVendor.contacts || []).filter(c => c.name !== "__DYNAMIC_CUSTOM_FIELDS__");
   finalVendor.contacts = cleanContacts;
+
+  const nextDbPayload = cleanVendorDbPayload(finalVendor);
+  const changedFieldKeys = new Set<string>();
 
   if (isSupabaseConfigured && supabase) {
     try {
-      // Determine if acting user is an operator
-      let isOperator = currentUserRole === 'operator';
-      if (!isOperator && supabase) {
+      const resolveIsOperator = async (): Promise<boolean> => {
+        if (currentUserRole === 'operator') return true;
+        if (currentUserRole) return false;
         try {
           const { data: sessionData } = await supabase.auth.getSession();
           const uid = sessionData.session?.user?.id;
           const role = sessionData.session?.user?.app_metadata?.role || sessionData.session?.user?.user_metadata?.role;
-          if (role === 'operator') {
-            isOperator = true;
-          } else if (!role && uid) {
+          if (role === 'operator') return true;
+          if (!role && uid) {
             const { data: profile } = await supabase.from('profiles').select('role').eq('id', uid).maybeSingle();
-            if (profile?.role === 'operator') {
-              isOperator = true;
-            }
+            if (profile?.role === 'operator') return true;
           }
         } catch {
           // ignore session retrieval error
         }
-      }
+        return false;
+      };
 
       const archiveDeletedCompanyCode = async (code: string, excludeId?: string): Promise<boolean> => {
         const clean = (code || '').trim();
@@ -1176,14 +1373,12 @@ export async function saveVendor(
       };
 
       if (isNew) {
-        await archiveDeletedCompanyCode(finalCompCode, finalVendor.id);
-        const dbPayload = cleanVendorDbPayload(finalVendor);
-        const { error } = await supabase.from('vendors').insert([dbPayload]);
+        const { error } = await supabase.from('vendors').insert([nextDbPayload]);
         if (error) {
           if ((error as any).code === '23505') {
             const archived = await archiveDeletedCompanyCode(finalCompCode, finalVendor.id);
             if (archived) {
-              const { error: retryErr } = await supabase.from('vendors').insert([dbPayload]);
+              const { error: retryErr } = await supabase.from('vendors').insert([nextDbPayload]);
               if (retryErr) {
                 throw retryErr;
               }
@@ -1195,71 +1390,193 @@ export async function saveVendor(
             throw error;
           }
         }
+
+        // Insert contacts after vendor row exists (FK requirement)
+        if (shouldSaveContacts && cleanContacts.length > 0) {
+          await saveVendorContacts(finalVendor.id, cleanContacts, currentUserId, {
+            skipAudit: true,
+            previousContacts: [],
+            skipNotify: true,
+          });
+        }
       } else {
-        // Updating existing vendor in Supabase (ensuring frequency_weeks, is_planned, etc. are persisted)
-        const dbPayload = cleanVendorDbPayload(finalVendor);
-        delete dbPayload.id; // Do not alter primary key
-
-        let { error } = await supabase
-          .from('vendors')
-          .update(dbPayload)
-          .eq('id', finalVendor.id);
-
-        if (error && (error as any).code === '23505') {
-          const archived = await archiveDeletedCompanyCode(finalCompCode, finalVendor.id);
-          if (archived) {
-            const retryRes = await supabase
-              .from('vendors')
-              .update(dbPayload)
-              .eq('id', finalVendor.id);
-            error = retryRes.error;
-          }
+        // Compute minimal PATCH payload containing only modified columns when previous snapshot is available
+        let updatePayload: Record<string, any>;
+        if (previousDbVendor) {
+          const prevDbPayload = cleanVendorDbPayload(previousDbVendor);
+          updatePayload = computeVendorPatchPayload(prevDbPayload, nextDbPayload);
+        } else {
+          updatePayload = { ...nextDbPayload };
+          delete updatePayload.id;
+          delete updatePayload.created_at;
+          delete updatePayload.created_by;
         }
 
-        if (error) {
-          // If RLS blocked full update due to restricted operator role, fallback to comments-only update
-          if (isOperator && (error.code === '42501' || error.message?.toLowerCase().includes('permission') || error.message?.toLowerCase().includes('authorized'))) {
-            const { error: commentsErr } = await supabase
-              .from('vendors')
-              .update({ comments: Array.isArray(finalVendor.comments) ? finalVendor.comments : [] })
-              .eq('id', finalVendor.id);
-            if (commentsErr) throw commentsErr;
-          } else {
-            console.error('Supabase update vendor error details:', error);
-            if ((error as any).code === '23505') {
-              throw new Error(`კოდი "${finalCompCode}" უკვე გამოყენებულია ბაზაში.`);
+        Object.keys(updatePayload).forEach(k => changedFieldKeys.add(k));
+        const performVendorUpdate = shouldUpdateVendorRow && Object.keys(updatePayload).length > 0;
+
+        const runVendorPatch = async () => {
+          if (!performVendorUpdate) return;
+          let { error } = await supabase
+            .from('vendors')
+            .update(updatePayload)
+            .eq('id', finalVendor.id);
+
+          if (error && (error as any).code === '23505') {
+            const archived = await archiveDeletedCompanyCode(finalCompCode, finalVendor.id);
+            if (archived) {
+              const retryRes = await supabase
+                .from('vendors')
+                .update(updatePayload)
+                .eq('id', finalVendor.id);
+              error = retryRes.error;
             }
-            throw error;
           }
-        }
+
+          if (error) {
+            // If RLS blocked full update due to restricted operator role, fallback to comments-only update
+            const isOp = await resolveIsOperator();
+            if (isOp && (error.code === '42501' || error.message?.toLowerCase().includes('permission') || error.message?.toLowerCase().includes('authorized'))) {
+              const { error: commentsErr } = await supabase
+                .from('vendors')
+                .update({ comments: Array.isArray(finalVendor.comments) ? finalVendor.comments : [] })
+                .eq('id', finalVendor.id);
+              if (commentsErr) throw commentsErr;
+            } else {
+              console.error('Supabase update vendor error details:', error);
+              if ((error as any).code === '23505') {
+                throw new Error(`კოდი "${finalCompCode}" უკვე გამოყენებულია ბაზაში.`);
+              }
+              throw error;
+            }
+          }
+        };
+
+        const runContactsSave = async () => {
+          if (!shouldSaveContacts) return;
+          changedFieldKeys.add('contacts');
+          await saveVendorContacts(finalVendor.id, cleanContacts, currentUserId, {
+            skipAudit: true,
+            previousContacts: previousDbContacts,
+            skipNotify: true,
+          });
+        };
+
+        // Run vendor PATCH and vendor_contacts update in parallel when both changed
+        await Promise.all([runVendorPatch(), runContactsSave()]);
       }
-      
-      // Save contacts to separate table
-      await saveVendorContacts(finalVendor.id, cleanContacts, currentUserId);
     } catch (e: any) {
       console.error('Supabase saveVendor failed', e);
       throw e;
     }
-  } else {
+  } else if (shouldSaveContacts) {
     // Local save
-    await saveVendorContacts(finalVendor.id, cleanContacts, currentUserId);
+    changedFieldKeys.add('contacts');
+    await saveVendorContacts(finalVendor.id, cleanContacts, currentUserId, {
+      skipAudit: true,
+      previousContacts: previousDbContacts,
+      skipNotify: true,
+    });
   }
+
+  const decodedVendor = decodeVendorCustomFields(finalVendor);
+  appCache.set(`vendor_${decodedVendor.id}`, decodedVendor);
 
   const existsInLocal = list.some(item => item.id === finalVendor.id);
   if (isNew || !existsInLocal) {
     setLocal(KEY_VENDORS, [...list.filter(item => item.id !== finalVendor.id), finalVendor]);
-    await trackChange(loggerName, isNew ? 'Vendor created' : 'Vendor updated', 'Trade Name', '', finalVendor.trade_name);
   } else {
     setLocal(KEY_VENDORS, list.map(item => item.id === finalVendor.id ? finalVendor : item));
-    await trackChange(loggerName, 'Vendor updated', 'Trade Name', '', finalVendor.trade_name);
   }
 
-  notifyDbChange('vendors', isNew ? 'CREATE' : 'UPDATE', finalVendor.id);
+  // Non-blocking structured audit log (skipped during bulk Excel import where 1 summary row is logged instead)
+  if (!options?.skipAudit) {
+    if (isNew) {
+      logAuditEvent({
+        entityType: 'vendor',
+        entityId: finalVendor.id,
+        action: 'create',
+        actorId: currentUserId,
+      });
+    } else {
+      const fieldDiffs: Record<string, AuditFieldDiff> = {};
 
-  return decodeVendorCustomFields(finalVendor);
+      if (previousDbVendor) {
+        const normalizedPrev = {
+          ...previousDbVendor,
+          planned_weekday: normalizePlannedWeekdays(previousDbVendor.planned_weekday),
+        };
+        const normalizedNext = {
+          ...nextDbPayload,
+          barrels_amount: finalVendor.barrels_amount,
+        };
+        const scalarDiffs = diffAuditFields(normalizedPrev, normalizedNext, VENDOR_AUDIT_FIELDS);
+        if (scalarDiffs) {
+          Object.assign(fieldDiffs, scalarDiffs);
+        }
+        const commentsDiff = diffNotesOrComments(previousDbVendor.comments, finalVendor.comments);
+        if (commentsDiff) {
+          fieldDiffs.comments = commentsDiff;
+        }
+
+        // If an existing supplier login username was explicitly cleared/unlinked, log account_update
+        const prevUsername = (previousDbVendor.username || '').toString().trim();
+        const nextUsername = (finalVendor.username || '').toString().trim();
+        if (prevUsername && !nextUsername) {
+          logAuditEvent({
+            entityType: 'vendor',
+            entityId: finalVendor.id,
+            action: 'account_update',
+            actorId: currentUserId,
+            changes: { supplier_username: { old: prevUsername, new: null } },
+          });
+        }
+      }
+
+      if (shouldSaveContacts && previousDbContacts !== null) {
+        const contactsDiff = diffVendorContacts(previousDbContacts, cleanContacts);
+        if (contactsDiff) {
+          fieldDiffs.contacts = contactsDiff;
+        }
+      }
+
+      if (Object.keys(fieldDiffs).length > 0) {
+        logAuditEvent({
+          entityType: 'vendor',
+          entityId: finalVendor.id,
+          action: 'update',
+          actorId: currentUserId,
+          changes: fieldDiffs,
+        });
+      }
+    }
+  }
+
+  // For updates, patch active TanStack Query caches in-place when sorting/filters are unaffected
+  if (!isNew) {
+    const patchRes = patchVendorInQueryCaches(decodedVendor, changedFieldKeys);
+    const skipLocalKeys: string[] = [];
+    if (patchRes.vendorsPatched) skipLocalKeys.push('vendors');
+    if (!patchRes.contactsAffected) skipLocalKeys.push('contacts');
+    if (!patchRes.ordersOrCommsAffected) {
+      skipLocalKeys.push('orders');
+      skipLocalKeys.push('communications');
+    }
+    notifyDbChange('vendors', 'UPDATE', finalVendor.id, { skipLocalKeys });
+  } else {
+    notifyDbChange('vendors', 'CREATE', finalVendor.id);
+  }
+
+  return decodedVendor;
 }
 
-export async function deleteVendor(id: string, tradeName: string, loggerName: string): Promise<boolean> {
+export async function deleteVendor(
+  id: string,
+  _tradeName: string,
+  _loggerName: string,
+  currentUserId?: string,
+  options?: { skipAudit?: boolean }
+): Promise<boolean> {
   appCache.clear('contacts_');
   if (isSupabaseConfigured && supabase) {
     try {
@@ -1277,7 +1594,59 @@ export async function deleteVendor(id: string, tradeName: string, loggerName: st
   const localContacts = getLocal<VendorContact[]>('local_vendor_contacts', []);
   setLocal('local_vendor_contacts', localContacts.map(c => c.vendor_id === id ? { ...c, is_deleted: true } : c));
   
-  await trackChange(loggerName, 'Vendor deleted', 'Trade Name', tradeName, '');
+  if (!options?.skipAudit) {
+    logAuditEvent({
+      entityType: 'vendor',
+      entityId: id,
+      action: 'delete',
+      actorId: currentUserId,
+    });
+  }
   notifyDbChange('vendors', 'DELETE', id);
+  return true;
+}
+
+/**
+ * Batches vendor soft-deletions into a single database update + 1 bulk_delete history entry.
+ */
+export async function batchDeleteVendors(
+  ids: string[],
+  _loggerName: string,
+  currentUserId?: string
+): Promise<boolean> {
+  if (!ids || ids.length === 0) return true;
+  appCache.clear('contacts_');
+  appCache.clear('vendors_');
+  appCache.clear('count_vendors_');
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { error } = await supabase.from('vendors').update({ is_deleted: true }).in('id', ids);
+      if (error) throw error;
+      await supabase.from('vendor_contacts').update({ is_deleted: true }).in('vendor_id', ids);
+    } catch (e) {
+      console.error('Supabase batchDeleteVendors failed', e);
+      throw e;
+    }
+  }
+
+  const idSet = new Set(ids);
+  const list = getLocal<Vendor[]>(KEY_VENDORS, []);
+  setLocal(KEY_VENDORS, list.map(item => idSet.has(item.id) ? { ...item, is_deleted: true } : item));
+
+  const localContacts = getLocal<VendorContact[]>('local_vendor_contacts', []);
+  setLocal('local_vendor_contacts', localContacts.map(c => idSet.has(c.vendor_id) ? { ...c, is_deleted: true } : c));
+
+  logAuditEvent({
+    entityType: 'vendor',
+    action: 'bulk_delete',
+    actorId: currentUserId,
+    metadata: {
+      count: ids.length,
+      vendor_ids: ids.slice(0, 50),
+    },
+  });
+
+  notifyDbChange('vendors', 'DELETE');
   return true;
 }

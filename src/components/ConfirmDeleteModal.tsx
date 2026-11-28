@@ -25,8 +25,8 @@ export default function ConfirmDeleteModal({
   const modalNode = (
     <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] z-[110] animate-in fade-in duration-200">
       <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-xl border border-gray-100 animate-in zoom-in-95 duration-150">
-        <div className="mx-auto w-12 h-12 bg-red-50 text-red-655 rounded-full flex items-center justify-center">
-          <Trash2 size={24} />
+        <div className="w-12 h-12 bg-red-50 text-red-600 rounded-full flex items-center justify-center mx-auto">
+          <Trash2 size={24} className="text-red-600" />
         </div>
         
         <div className="space-y-2 text-center">

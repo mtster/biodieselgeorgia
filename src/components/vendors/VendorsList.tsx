@@ -6,6 +6,7 @@ import { StandardTable, ColumnConfig } from '../StandardTable';
 import { ManagedColumn } from '../ColumnsManagerModal';
 import VendorsTooltip from './VendorsTooltip';
 import { SelectAllHeaderCheckbox } from '../common/SelectAllHeaderCheckbox';
+import { resolveCityName, resolveDistrictName } from '../../services/lookupService';
 
 interface Props {
   filteredVendors: Vendor[];
@@ -145,15 +146,31 @@ export default function VendorsList({
       className: 'min-w-[100px] max-w-[150px]',
       render: (vendor) => <div className="truncate" title={vendor.working_hours}>{vendor.working_hours}</div>
     },
+    city: {
+      header: t('City'),
+      key: 'city',
+      className: 'min-w-[100px] max-w-[150px]',
+      render: (vendor) => {
+        const cName = resolveCityName(vendor.city, cities) || '-';
+        return <div className="truncate max-w-[150px]" title={cName !== '-' ? cName : ''}>{cName}</div>;
+      }
+    },
+    district: {
+      header: t('District'),
+      key: 'district',
+      className: 'min-w-[100px] max-w-[150px]',
+      render: (vendor) => {
+        const dName = resolveDistrictName(vendor.district, districts) || '-';
+        return <div className="truncate max-w-[150px]" title={dName !== '-' ? dName : ''}>{dName}</div>;
+      }
+    },
     location: {
       header: t('Address'),
       key: 'location',
-      className: 'min-w-[220px]',
+      className: 'w-[320px] min-w-[260px] max-w-[320px]',
       render: (vendor) => {
-        const cName = cities.find(c => c.id === vendor.city || c.name === vendor.city)?.name || vendor.city || '';
-        const dName = districts.find(d => d.id === vendor.district || d.name === vendor.district)?.name || vendor.district || '';
-        const text = `${cName}${dName ? ` (${dName})` : ''}, ${vendor.address}`;
-        return <div className="truncate" title={text}>{text}</div>
+        const text = (vendor.address || '').trim() || '-';
+        return <div className="truncate max-w-[320px]" title={text !== '-' ? text : ''}>{text}</div>;
       }
     },
     direction: {

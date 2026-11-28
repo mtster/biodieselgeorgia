@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Order, Vendor, Warehouse, User, Truck } from '../../types';
-import { getSMSLogs, batchAssignCrewToOrders, batchUnassignCrewFromOrders, batchDeleteOrders } from '../../services/orderService';
+import { getSMSLogs, batchAssignCrewToOrders, batchUnassignCrewFromOrders, batchDeleteOrders, SaveOrderOptions } from '../../services/orderService';
 import { usePaginatedOrders } from '../../hooks/usePaginatedModuleQuery';
 import { useDebouncedSearch } from '../../hooks/useDebounce';
 import { useOrderColumns } from './useOrderColumns';
@@ -12,7 +12,7 @@ interface UseOrdersViewStateParams {
   warehouses: Warehouse[];
   trucks: Truck[];
   currentEmployee: User;
-  onSave: (order: Order) => Promise<any> | void;
+  onSave: (order: Order, options?: SaveOrderOptions) => Promise<any> | void;
   onDelete: (id: string, docNum: string) => void;
   initialOrderVendorId?: string;
   onClearInitialOrderVendorId?: () => void;
@@ -225,7 +225,7 @@ export function useOrdersViewState({
     });
 
     try {
-      await batchDeleteOrders(selectedOrders, docNums, currentEmployee?.name || 'User');
+      await batchDeleteOrders(selectedOrders, docNums, currentEmployee?.name || 'User', currentEmployee?.id);
       queryClient.invalidateQueries({ queryKey: ['paginated_orders'] });
       queryClient.invalidateQueries({ queryKey: ['active_orders_count'] });
     } catch (err) {
@@ -236,8 +236,11 @@ export function useOrdersViewState({
     }
   };
 
-  const handleSaveFromForm = async (finalOrder: Order) => {
-    const saved = await onSave(finalOrder);
+  const handleSaveFromForm = async (finalOrder: Order, saveOptions?: SaveOrderOptions) => {
+    const saved = await onSave(finalOrder, saveOptions);
+    if (saved === null) {
+      return null;
+    }
     setEditingOrder(null);
     return saved;
   };
@@ -305,7 +308,8 @@ export function useOrdersViewState({
         companionId: companionId || undefined,
         truckPlate: finalPlate || undefined,
         vehicleId: finalVehicleId || undefined,
-        loggerName: currentEmployee?.name || 'User'
+        loggerName: currentEmployee?.name || 'User',
+        actorId: currentEmployee?.id
       });
       queryClient.invalidateQueries({ queryKey: ['paginated_orders'] });
       queryClient.invalidateQueries({ queryKey: ['active_orders_count'] });
@@ -327,7 +331,8 @@ export function useOrdersViewState({
       await batchUnassignCrewFromOrders({
         orderIds: selectedOrders,
         orders: selectedOrderObjs,
-        loggerName: currentEmployee?.name || 'User'
+        loggerName: currentEmployee?.name || 'User',
+        actorId: currentEmployee?.id
       });
       queryClient.invalidateQueries({ queryKey: ['paginated_orders'] });
       queryClient.invalidateQueries({ queryKey: ['active_orders_count'] });

@@ -11,14 +11,14 @@ import { StandardTable, ColumnConfig } from '../StandardTable';
 import FormModal from '../FormModal';
 import { FormInput, FormSelect } from '../FormInput';
 import VendorForm from '../vendors/VendorForm';
-import { getVendorContacts, getVendorById } from '../../services/vendorService';
+import { getVendorContacts, getVendorById, SaveVendorOptions } from '../../services/vendorService';
 import { usePaginatedContacts } from '../../hooks/usePaginatedModuleQuery';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDebounce, useDebouncedSearch } from '../../hooks/useDebounce';
 
 interface ContactsViewProps {
   vendors: Vendor[];
-  onSaveVendor: (vendor: Vendor) => Promise<any> | void;
+  onSaveVendor: (vendor: Vendor, saveOptions?: SaveVendorOptions) => Promise<any> | void;
   onContactClick: (vendorId: string) => void;
 
   // Needed for rendering VendorForm inline
@@ -29,8 +29,8 @@ interface ContactsViewProps {
   directions: Direction[];
   currentUser: User;
   communications?: Communication[];
-  onSaveCommunication?: (comm: Communication) => Promise<void> | void;
-  onDeleteCommunication?: (id: string) => Promise<void> | void;
+  onSaveCommunication?: (comm: Communication, options?: any) => Promise<any> | void;
+  onDeleteCommunication?: (id: string, metadataHint?: { vendor_id?: string | null; type?: string | null }) => Promise<void> | void;
 }
 
 interface ContactRow {
@@ -407,9 +407,8 @@ export default function ContactsView({
           currentUser={currentUser}
           formRef={formRef}
           onSavingStateChange={setIsFormSaving}
-          onSave={async (updatedVendor) => {
-            await onSaveVendor(updatedVendor);
-            setSelectedVendorForForm(null); // Return to contacts list upon save
+          onSave={async (updatedVendor, saveOptions) => {
+            return await onSaveVendor(updatedVendor, saveOptions);
           }}
           onCancel={() => setSelectedVendorForForm(null)}
           communications={communications}

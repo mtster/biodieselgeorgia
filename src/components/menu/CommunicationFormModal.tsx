@@ -5,7 +5,7 @@ import { FormInput, FormSelect } from '../FormInput';
 import { t } from '../../utils/lang';
 import { useDebounce } from '../../hooks/useDebounce';
 import { getVendorsPaginated, getVendorById, getVendorContacts, getVendorContactsPaginated, saveVendorContacts, generateUuid } from '../../services/vendorService';
-import { saveCommunication, deleteCommunication } from '../../services/communicationService';
+import { saveCommunication, deleteCommunication, SaveCommunicationOptions } from '../../services/communicationService';
 import VendorContactsSection from '../vendors/VendorContactsSection';
 import VendorContactModal from '../vendors/VendorContactModal';
 import ConfirmDeleteModal from '../ConfirmDeleteModal';
@@ -20,8 +20,8 @@ interface CommunicationFormModalProps {
   employees: User[];
   suppliers: Vendor[];
   currentUser?: User;
-  onSave: (finalComm: Communication) => void;
-  onSaveAndOrder?: (finalComm: Communication, vendorId: string, isUnchanged?: boolean) => void;
+  onSave: (finalComm: Communication, options?: SaveCommunicationOptions) => Promise<any> | void;
+  onSaveAndOrder?: (finalComm: Communication, vendorId: string, isUnchanged?: boolean, options?: SaveCommunicationOptions) => void;
   onDelete?: () => void;
   canAddOrder?: boolean;
 }
@@ -280,20 +280,22 @@ export default function CommunicationFormModal({
     setActiveContact(null);
   };
 
-  const handleSaveSubComm = async (comm: Communication) => {
+  const handleSaveSubComm = async (comm: Communication, options?: SaveCommunicationOptions) => {
     try {
-      await saveCommunication(comm, currentUser?.name || employees[0]?.name || 'System', currentUser?.id);
-      if (comm.id === localComm?.id) {
-        setLocalComm(comm);
+      const saved = await saveCommunication(comm, currentUser?.name || employees[0]?.name || 'System', currentUser?.id, options);
+      if (saved && saved.id === localComm?.id) {
+        setLocalComm(saved);
       }
+      return saved;
     } catch (err) {
       console.error('Failed to save sub communication:', err);
+      return null;
     }
   };
 
   const handleDeleteSubComm = async (id: string) => {
     try {
-      await deleteCommunication(id, currentUser?.name || employees[0]?.name || 'System');
+      await deleteCommunication(id, currentUser?.name || employees[0]?.name || 'System', currentUser?.id);
       if (id === localComm?.id) {
         onClose();
       }
@@ -568,6 +570,7 @@ export default function CommunicationFormModal({
       ...localComm,
       vendor_id: finalVendorId,
       vendor_name: finalVendorName,
+      vendor: matchedVendor || (localComm as any).vendor || null,
       responsible_user_id: finalRespId,
       user_id: finalRespId,
       is_completed: isCompletedStatus,
@@ -599,6 +602,14 @@ export default function CommunicationFormModal({
     return false;
   };
 
+  const buildSaveOptions = (): SaveCommunicationOptions => {
+    const isCreate = Boolean(isNew || !editingComm?.id);
+    return {
+      isNew: isCreate,
+      previousComm: isCreate ? null : editingComm,
+    };
+  };
+
   const handleSaveLocal = () => {
     const payload = buildPayload();
     if (payload) {
@@ -606,7 +617,7 @@ export default function CommunicationFormModal({
         onClose();
         return;
       }
-      onSave(payload);
+      onSave(payload, buildSaveOptions());
     }
   };
 
@@ -620,10 +631,11 @@ export default function CommunicationFormModal({
         }
         return;
       }
+      const saveOpts = buildSaveOptions();
       if (onSaveAndOrder) {
-        onSaveAndOrder(payload, payload.vendor_id, false);
+        onSaveAndOrder(payload, payload.vendor_id, false, saveOpts);
       } else {
-        onSave(payload);
+        onSave(payload, saveOpts);
       }
     }
   };

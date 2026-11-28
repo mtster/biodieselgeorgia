@@ -258,6 +258,27 @@ serve(async (req) => {
       }
     }
 
+    if (insertedOrders.length > 0) {
+      try {
+        await supabase.from('change_history').insert({
+          id: crypto.randomUUID(),
+          date_time: new Date().toISOString(),
+          actor_id: null,
+          entity_type: 'order',
+          entity_id: insertedOrders.length === 1 ? insertedOrders[0].id : null,
+          action: 'scheduled_create',
+          operation: 'order.scheduled_create',
+          metadata: {
+            count: insertedOrders.length,
+            order_ids: insertedOrders.slice(0, 50).map((o: any) => o.id),
+            weekday: targetWeekday,
+          },
+        })
+      } catch (histErr) {
+        console.warn('Failed to write scheduled_create audit record:', histErr)
+      }
+    }
+
     return new Response(JSON.stringify({ 
       success: true, 
       message: `Successfully generated automated orders for ${targetWeekday}.`,

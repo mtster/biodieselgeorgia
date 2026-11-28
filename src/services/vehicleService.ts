@@ -1,11 +1,21 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { Vehicle } from '../types';
-import { trackChange } from './historyService';
+import { Vehicle, AuditFieldDiff } from '../types';
+import { logAuditEvent, diffAuditFields } from './historyService';
 import { KEY_TRUCKS as KEY_VEHICLES, getLocal, setLocal } from './localStorage';
 import { notifyDbChange } from '../lib/realtime';
 import { appCache } from '../utils/cache';
 
 export { KEY_VEHICLES };
+
+const VEHICLE_AUDIT_FIELDS = [
+  'plate_number',
+  'model',
+  'driver_id',
+  'companion_id',
+  'warehouse_id',
+  'city',
+  'direction_id',
+];
 
 export const DEFAULT_VEHICLES: Vehicle[] = [];
 
@@ -112,7 +122,12 @@ export async function findDeletedVehicle(plate: string): Promise<Vehicle | null>
   return null;
 }
 
-export async function saveVehicle(vehicle: Vehicle & { password?: string; original_plate_number?: string }, loggerName: string, currentUserId?: string): Promise<Vehicle> {
+export async function saveVehicle(
+  vehicle: Vehicle & { password?: string; original_plate_number?: string },
+  _loggerName: string,
+  currentUserId?: string,
+  options?: { skipAudit?: boolean }
+): Promise<Vehicle> {
   const list = getLocal<Vehicle[]>(KEY_VEHICLES, DEFAULT_VEHICLES);
   const isValidUuid = (val: string | null | undefined): boolean => {
     if (!val) return false;
@@ -136,6 +151,40 @@ export async function saveVehicle(vehicle: Vehicle & { password?: string; origin
   const isNewVehicle = !isValidUuid(vehicle.id) && !cleanOriginalPlate && existsIndex < 0;
   if (isNewVehicle && (!hasPassword || vehicle.password!.trim().length < 6)) {
     throw new Error('პაროლის შეყვანა (მინ. 6 სიმბოლო) სავალდებულოა ახალი ავტომობილის შესაქმნელად.');
+  }
+
+  let previousDbVehicle: Record<string, any> | null = null;
+  let resolvedVehicleId: string | null = isValidUuid(vehicle.id) ? vehicle.id : null;
+
+  if (isSupabaseConfigured && supabase && !options?.skipAudit) {
+    try {
+      if (isValidUuid(vehicle.id)) {
+        const { data: prevRow } = await supabase
+          .from('vehicles')
+          .select('id, plate_number, model, driver_id, companion_id, warehouse_id, city, direction_id, is_deleted')
+          .eq('id', vehicle.id)
+          .maybeSingle();
+        if (prevRow) {
+          previousDbVehicle = decodeVehicle(prevRow);
+          resolvedVehicleId = prevRow.id;
+        }
+      } else {
+        const lookupPlate = cleanOriginalPlate || cleanCurrentPlate;
+        if (lookupPlate) {
+          const { data: prevRow } = await supabase
+            .from('vehicles')
+            .select('id, plate_number, model, driver_id, companion_id, warehouse_id, city, direction_id, is_deleted')
+            .eq('plate_number', lookupPlate)
+            .maybeSingle();
+          if (prevRow) {
+            previousDbVehicle = decodeVehicle(prevRow);
+            resolvedVehicleId = prevRow.id;
+          }
+        }
+      }
+    } catch {
+      previousDbVehicle = null;
+    }
   }
 
   if (isSupabaseConfigured && supabase) {
@@ -334,6 +383,7 @@ export async function saveVehicle(vehicle: Vehicle & { password?: string; origin
 
         if (!updateErr && upRows && upRows.length > 0) {
           success = true;
+          resolvedVehicleId = upRows[0].id;
         } else if (updateErr) {
           console.warn('Update vehicle by ID failed, trying fallback:', updateErr);
         }
@@ -349,17 +399,22 @@ export async function saveVehicle(vehicle: Vehicle & { password?: string; origin
 
         if (!plateUpdateErr && upRows && upRows.length > 0) {
           success = true;
+          resolvedVehicleId = upRows[0].id;
         }
       }
 
       // 3. Fallback / New vehicle -> UPSERT into database
       if (!success) {
-        const { error: upsertErr } = await supabase
+        const { data: upsertedRows, error: upsertErr } = await supabase
           .from('vehicles')
-          .upsert([dbPayload], { onConflict: 'plate_number' });
+          .upsert([dbPayload], { onConflict: 'plate_number' })
+          .select('id');
 
         if (!upsertErr) {
           success = true;
+          if (upsertedRows && upsertedRows[0]?.id) {
+            resolvedVehicleId = upsertedRows[0].id;
+          }
         } else {
           console.warn('Vehicle upsert failed, attempting schema fallback:', upsertErr);
           const fallbackCity = vehicle.city ? `${vehicle.city}::wh_${vehicle.warehouse_id || ''}` : `::wh_${vehicle.warehouse_id || ''}`;
@@ -403,42 +458,75 @@ export async function saveVehicle(vehicle: Vehicle & { password?: string; origin
     }
   }
 
+  const savedVehicleId = resolvedVehicleId || (existsIndex >= 0 ? list[existsIndex].id : vehicle.id) || cleanCurrentPlate;
+  const prevState = previousDbVehicle || (existsIndex >= 0 ? decodeVehicle(list[existsIndex]) : null);
+  const nextState = {
+    ...vehicle,
+    id: savedVehicleId,
+    plate_number: cleanCurrentPlate,
+    is_deleted: vehicle.is_deleted ?? false,
+  };
+
   if (existsIndex >= 0) {
     const updatedList = [...list];
     const prev = updatedList[existsIndex];
-    const isRecovering = prev.is_deleted && !(vehicle.is_deleted ?? false);
-    updatedList[existsIndex] = { ...prev, ...vehicle, is_deleted: vehicle.is_deleted ?? false, plate_number: cleanCurrentPlate, id: prev.id || vehicle.id };
+    updatedList[existsIndex] = { ...prev, ...vehicle, is_deleted: vehicle.is_deleted ?? false, plate_number: cleanCurrentPlate, id: prev.id || savedVehicleId };
     setLocal(KEY_VEHICLES, updatedList);
+  } else {
+    setLocal(KEY_VEHICLES, [...list, { ...vehicle, id: savedVehicleId, is_deleted: vehicle.is_deleted ?? false, plate_number: cleanCurrentPlate }]);
+  }
+
+  if (!options?.skipAudit) {
+    const isRecovering = Boolean(prevState?.is_deleted && !(vehicle.is_deleted ?? false));
     if (isRecovering) {
-      await trackChange(loggerName, 'Vehicle recovered', 'Plate Number', '', cleanCurrentPlate);
+      logAuditEvent({
+        entityType: 'vehicle',
+        entityId: savedVehicleId,
+        action: 'restore',
+        actorId: currentUserId,
+      });
+    } else if (!prevState) {
+      logAuditEvent({
+        entityType: 'vehicle',
+        entityId: savedVehicleId,
+        action: 'create',
+        actorId: currentUserId,
+      });
     } else {
-      if (plateChanged) {
-        await trackChange(loggerName, 'Vehicle updated', 'Plate Number', cleanOriginalPlate, cleanCurrentPlate);
+      const diffs = diffAuditFields(prevState, nextState, VEHICLE_AUDIT_FIELDS) || {};
+      if (hasPassword) {
+        diffs.password = { old: null, new: '__changed__' };
       }
-      if (prev.model !== vehicle.model) {
-        await trackChange(loggerName, 'Vehicle updated', 'Model', prev.model || '', vehicle.model);
+      if (Object.keys(diffs).length > 0) {
+        logAuditEvent({
+          entityType: 'vehicle',
+          entityId: savedVehicleId,
+          action: 'update',
+          actorId: currentUserId,
+          changes: diffs,
+        });
       }
     }
-    appCache.clear('vehicles_');
-    notifyDbChange('vehicles', 'UPDATE', cleanCurrentPlate);
-  } else {
-    setLocal(KEY_VEHICLES, [...list, { ...vehicle, is_deleted: vehicle.is_deleted ?? false, plate_number: cleanCurrentPlate }]);
-    await trackChange(loggerName, 'Vehicle added', 'Plate Number', '', cleanCurrentPlate);
-    appCache.clear('vehicles_');
-    notifyDbChange('vehicles', 'CREATE', cleanCurrentPlate);
   }
-  return decodeVehicle({ ...vehicle, is_deleted: vehicle.is_deleted ?? false, plate_number: cleanCurrentPlate });
+
+  appCache.clear('vehicles_');
+  notifyDbChange('vehicles', prevState ? 'UPDATE' : 'CREATE', savedVehicleId);
+  return decodeVehicle(nextState);
 }
 
-export async function deleteVehicle(plate: string, loggerName: string): Promise<boolean> {
+export async function deleteVehicle(plate: string, _loggerName: string, currentUserId?: string): Promise<boolean> {
   const cleanPlate = (plate || '').trim().toUpperCase();
+  let deletedVehicleId: string | null = null;
 
   if (isSupabaseConfigured && supabase) {
     try {
-      // Find auth_user_id before marking deleted
+      // Find id and auth_user_id before marking deleted
       let authUserIdToDelete: string | null = null;
       try {
-        const { data: vData } = await supabase.from('vehicles').select('auth_user_id').eq('plate_number', cleanPlate).maybeSingle();
+        const { data: vData } = await supabase.from('vehicles').select('id, auth_user_id').eq('plate_number', cleanPlate).maybeSingle();
+        if (vData?.id) {
+          deletedVehicleId = vData.id;
+        }
         if (vData?.auth_user_id) {
           authUserIdToDelete = vData.auth_user_id;
         }
@@ -506,9 +594,15 @@ export async function deleteVehicle(plate: string, loggerName: string): Promise<
   }
 
   const list = getLocal<Vehicle[]>(KEY_VEHICLES, DEFAULT_VEHICLES);
+  const localMatch = list.find(item => item.plate_number === cleanPlate);
   setLocal(KEY_VEHICLES, list.map(item => item.plate_number === cleanPlate ? { ...item, is_deleted: true } : item));
-  await trackChange(loggerName, 'Vehicle deleted', 'Plate Number', cleanPlate, '');
+  logAuditEvent({
+    entityType: 'vehicle',
+    entityId: deletedVehicleId || localMatch?.id || cleanPlate,
+    action: 'delete',
+    actorId: currentUserId,
+  });
   appCache.clear('vehicles_');
-  notifyDbChange('vehicles', 'DELETE', cleanPlate);
+  notifyDbChange('vehicles', 'DELETE', deletedVehicleId || cleanPlate);
   return true;
 }

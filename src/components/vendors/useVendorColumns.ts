@@ -9,6 +9,8 @@ export const defaultSuppliersColumns: ManagedColumn[] = [
   { id: 'status', label: 'Status', visible: true },
   { id: 'price_per_liter', label: 'Rate (₾)', visible: true },
   { id: 'working_hours', label: 'Working Hours', visible: true },
+  { id: 'city', label: 'City', visible: true },
+  { id: 'district', label: 'District', visible: true },
   { id: 'location', label: 'Address', visible: true },
   { id: 'direction', label: 'Direction', visible: true },
   { id: 'overdue_threshold_days', label: 'overdue_threshold_days', visible: true },
@@ -26,7 +28,7 @@ export function useVendorColumns() {
   const [isColModalOpen, setIsColModalOpen] = useState(false);
   const [managedCols, setManagedCols] = useState<ManagedColumn[]>(() => {
     const loaded = localStorage.getItem('suppliers_columns_managed');
-    let cols = loaded ? (JSON.parse(loaded) as ManagedColumn[]) : defaultSuppliersColumns;
+    let cols = loaded ? (JSON.parse(loaded) as ManagedColumn[]) : [...defaultSuppliersColumns];
     cols = cols.filter(
       (c: ManagedColumn) => c.id !== 'fact_qty' && c.id !== 'fact_tank_dropoff' && c.id !== 'fact_tank_pickup'
     );
@@ -40,6 +42,27 @@ export function useVendorColumns() {
         cols.unshift(newCol);
       }
     }
+
+    if (!cols.some(c => c.id === 'city')) {
+      const locIdx = cols.findIndex(c => c.id === 'location');
+      const cityCol: ManagedColumn = { id: 'city', label: 'City', visible: true };
+      if (locIdx !== -1) {
+        cols.splice(locIdx, 0, cityCol);
+      } else {
+        cols.push(cityCol);
+      }
+    }
+
+    if (!cols.some(c => c.id === 'district')) {
+      const locIdx = cols.findIndex(c => c.id === 'location');
+      const districtCol: ManagedColumn = { id: 'district', label: 'District', visible: true };
+      if (locIdx !== -1) {
+        cols.splice(locIdx, 0, districtCol);
+      } else {
+        cols.push(districtCol);
+      }
+    }
+
     return cols;
   });
 

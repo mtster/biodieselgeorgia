@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Communication, User, VendorContact, Vendor } from '../../types';
 import FormModal from '../FormModal';
 import { FormInput, FormSelect } from '../FormInput';
-import { t } from '../../utils/lang';
+import { t, translateContactPosition } from '../../utils/lang';
+import type { SaveCommunicationOptions } from '../../services/communicationService';
 import { X } from 'lucide-react';
 
 interface Props {
@@ -13,7 +14,7 @@ interface Props {
   users: User[];
   tempContacts: VendorContact[];
   editingVendor: Vendor;
-  onSaveCommunication: (payload: Communication) => Promise<void> | void;
+  onSaveCommunication: (payload: Communication, options?: SaveCommunicationOptions) => Promise<any> | void;
   onDeleteCommunication?: (id: string) => Promise<void> | void;
 }
 
@@ -252,6 +253,7 @@ export default function VendorCommunicationModal({
       user_name: assignedUser ? assignedUser.name : currentUser.name,
       vendor_id: editingVendor.id || '',
       vendor_name: editingVendor.trade_name || editingVendor.company_name || '',
+      vendor: editingVendor,
       vendor_contact_id: newCommContactId,
       vendor_contact_name: assignedContact ? assignedContact.name : 'Direct Interaction',
       comment: newCommComment.trim(),
@@ -267,9 +269,15 @@ export default function VendorCommunicationModal({
       return;
     }
 
+    const isCreate = !activeComm?.id;
+    const saveOptions: SaveCommunicationOptions = {
+      isNew: isCreate,
+      previousComm: isCreate ? null : activeComm,
+    };
+
     try {
       // Save instantly in the background and close modal
-      onSaveCommunication(commPayload);
+      onSaveCommunication(commPayload, saveOptions);
       onClose();
     } catch (e) {
       console.error(e);
@@ -375,11 +383,14 @@ export default function VendorCommunicationModal({
           onChange={(e) => setNewCommContactId(e.target.value)}
         >
           <option value="">{t("Direct / No contact selected")}</option>
-          {tempContacts.map(c => (
-            <option key={c.id} value={c.id}>
-              {c.name} ({c.position})
-            </option>
-          ))}
+          {tempContacts.map(c => {
+            const posLabel = translateContactPosition(c.position);
+            return (
+              <option key={c.id} value={c.id}>
+                {c.name}{posLabel ? ` (${posLabel})` : ''}
+              </option>
+            );
+          })}
         </FormSelect>
 
         <div className="relative">

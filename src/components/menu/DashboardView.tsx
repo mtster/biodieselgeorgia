@@ -3,7 +3,7 @@ import { Vendor, Order, User, Truck, Communication, Warehouse } from '../../type
 import { 
   Building2, ShoppingBag, Truck as TruckIcon, 
   Users, Fuel, Calendar, HelpCircle, User as UserIcon, ChevronDown,
-  Search, X, Clock
+  Search, X, Clock, Loader2
 } from 'lucide-react';
 import { t, formatDate } from '../../utils/lang';
 import { getActiveOrdersCount } from '../../lib/db';
@@ -13,6 +13,7 @@ import { getDashboardTodayRemindersPaginated } from '../../services/dashboardRem
 import { useDebouncedSearch } from '../../hooks/useDebounce';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 import { onRealtimeDbChange } from '../../lib/realtime';
+import { sanitizePostgrestSearchTerm } from '../../utils/sanitize';
 
 interface Props {
   suppliers: Vendor[]; // Pass vendors from parent App
@@ -271,6 +272,7 @@ export default function DashboardView({
   // Paginated infinite scroll: fetch 5 more rows when scrolling near bottom
   const handleCompletedOrdersScroll = async (e: React.UIEvent<HTMLDivElement>) => {
     const target = e.currentTarget;
+    if (searchTerm.trim()) return;
     if (isLoadingCompletedOrders || isLoadingMoreCompletedOrders) return;
     if (dbCompletedOrders.length >= totalCompletedOrdersCount) return;
 
@@ -399,20 +401,238 @@ export default function DashboardView({
     triggerImmediateSearch
   } = useDebouncedSearch('', 250);
 
-  // Filter completed orders by trade_name
+  const [searchedCompletedOrders, setSearchedCompletedOrders] = useState<{ term: string; orders: Order[] } | null>(null);
+  const [isSearchingCompletedOrders, setIsSearchingCompletedOrders] = useState<boolean>(false);
+
+  const trimmedSearch = searchTerm.trim();
+  const trimmedDebouncedSearch = debouncedSearchTerm.trim();
+  const isSearchActive = trimmedSearch.length > 0;
+
+  // Query database for all matching today's completed orders (not limited to paginated rows)
+  useEffect(() => {
+    if (!trimmedDebouncedSearch) {
+      setSearchedCompletedOrders(null);
+      setIsSearchingCompletedOrders(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    const runCompletedOrdersSearch = async () => {
+      setIsSearchingCompletedOrders(true);
+      try {
+        if (isSupabaseConfigured && supabase) {
+          const safeTerm = sanitizePostgrestSearchTerm(trimmedDebouncedSearch);
+          if (!safeTerm) {
+            if (!cancelled) {
+              setSearchedCompletedOrders({ term: trimmedDebouncedSearch, orders: [] });
+              setIsSearchingCompletedOrders(false);
+            }
+            return;
+          }
+
+          const pattern = `%${safeTerm}%`;
+
+          // 1. Find matching vendors by trade_name or company_name
+          const { data: matchedVendors, error: vSearchErr } = await supabase
+            .from('vendors')
+            .select('id, trade_name, company_name, address')
+            .or(`trade_name.ilike.${pattern},company_name.ilike.${pattern}`)
+            .limit(250);
+
+          if (cancelled) return;
+          if (vSearchErr) throw vSearchErr;
+
+          const matchedVendorIds: string[] = [];
+          if (matchedVendors && matchedVendors.length > 0) {
+            const vMap: Record<string, { trade_name: string; company_name?: string; address: string }> = {};
+            matchedVendors.forEach((v: any) => {
+              if (v?.id) {
+                matchedVendorIds.push(v.id);
+                vMap[v.id] = {
+                  trade_name: v.trade_name || v.company_name || '',
+                  company_name: v.company_name || '',
+                  address: v.address || ''
+                };
+              }
+            });
+            if (Object.keys(vMap).length > 0) {
+              setVendorLookup(prev => ({ ...prev, ...vMap }));
+            }
+          }
+
+          if (matchedVendorIds.length === 0) {
+            if (!cancelled) {
+              setSearchedCompletedOrders({ term: trimmedDebouncedSearch, orders: [] });
+            }
+            return;
+          }
+
+          let compData: any[] = [];
+
+          if (matchedVendorIds.length >= 200) {
+            // Broad search term: fetch today's completed orders directly and filter by vendor trade_name/company_name
+            const { data: allTodayComp, error: compErr } = await supabase
+              .from('orders')
+              .select('*, vendors(id, trade_name, company_name, address)')
+              .eq('is_deleted', false)
+              .eq('status', 'completed')
+              .gte('order_date', todayDateStr)
+              .lte('order_date', todayDateStr + 'T23:59:59.999Z')
+              .order('completed_at', { ascending: false })
+              .limit(500);
+
+            if (cancelled) return;
+            if (!compErr && allTodayComp) {
+              const termLower = safeTerm.toLowerCase();
+              compData = allTodayComp.filter((o: any) => {
+                const v = o.vendors;
+                const names = [v?.trade_name, v?.company_name].filter(Boolean) as string[];
+                return names.some(n => n.toLowerCase().includes(termLower));
+              });
+            }
+          } else {
+            // Query today's completed orders in chunks of 50 matching vendor IDs
+            const chunks: string[][] = [];
+            for (let i = 0; i < matchedVendorIds.length; i += 50) {
+              chunks.push(matchedVendorIds.slice(i, i + 50));
+            }
+
+            const chunkResults = await Promise.all(
+              chunks.map(async (chunk) => {
+                const { data, error } = await supabase
+                  .from('orders')
+                  .select('*, vendors(id, trade_name, company_name, address)')
+                  .eq('is_deleted', false)
+                  .eq('status', 'completed')
+                  .gte('order_date', todayDateStr)
+                  .lte('order_date', todayDateStr + 'T23:59:59.999Z')
+                  .in('vendor_id', chunk)
+                  .order('completed_at', { ascending: false });
+                if (error) {
+                  console.warn('Completed orders search chunk error:', error);
+                  return [];
+                }
+                return data || [];
+              })
+            );
+
+            if (cancelled) return;
+
+            const seenOrderIds = new Set<string>();
+            compData = chunkResults
+              .flat()
+              .filter((o: any) => {
+                if (!o?.id || seenOrderIds.has(o.id)) return false;
+                seenOrderIds.add(o.id);
+                return true;
+              })
+              .sort((a: any, b: any) => {
+                const tA = a.completed_at ? new Date(a.completed_at).getTime() : 0;
+                const tB = b.completed_at ? new Date(b.completed_at).getTime() : 0;
+                return tB - tA;
+              });
+          }
+
+          if (compData.length > 0) {
+            const missingVendorIds = compData
+              .filter(o => !o.vendors && o.vendor_id)
+              .map(o => o.vendor_id);
+
+            if (missingVendorIds.length > 0) {
+              const { data: vRows } = await supabase
+                .from('vendors')
+                .select('id, trade_name, company_name, address')
+                .in('id', Array.from(new Set(missingVendorIds)));
+
+              if (!cancelled && vRows) {
+                const map: Record<string, { trade_name: string; company_name?: string; address: string }> = {};
+                vRows.forEach(v => {
+                  map[v.id] = {
+                    trade_name: v.trade_name || v.company_name || '',
+                    company_name: v.company_name || '',
+                    address: v.address || ''
+                  };
+                });
+                setVendorLookup(prev => ({ ...prev, ...map }));
+              }
+            }
+          }
+
+          if (!cancelled) {
+            setSearchedCompletedOrders({ term: trimmedDebouncedSearch, orders: compData as Order[] });
+          }
+        } else {
+          // Local fallback across all today's completed orders
+          const termLower = trimmedDebouncedSearch.toLowerCase();
+          const localMatched = (ordersRef.current || [])
+            .filter(o => {
+              if (o.is_deleted) return false;
+              const oDate = (o.order_date || o.pickup_date_time || o.created_at || '').substring(0, 10);
+              if (oDate !== todayDateStr) return false;
+              if ((o.status || '').toLowerCase().trim() !== 'completed') return false;
+
+              const vJoined = (o as any).vendors;
+              const vFromLookup = o.vendor_id ? vendorLookup[o.vendor_id] : null;
+              const vFromSuppliers = suppliers.find(s => s.id === o.vendor_id);
+              const names = [
+                vJoined?.trade_name,
+                vFromLookup?.trade_name,
+                vFromSuppliers?.trade_name,
+                o.vendor_name,
+                vJoined?.company_name,
+                vFromLookup?.company_name,
+                vFromSuppliers?.company_name
+              ].filter(Boolean) as string[];
+              return names.some(n => n.toLowerCase().includes(termLower));
+            })
+            .sort((a, b) => {
+              const timeA = a.completed_at ? new Date(a.completed_at).getTime() : 0;
+              const timeB = b.completed_at ? new Date(b.completed_at).getTime() : 0;
+              return timeB - timeA;
+            });
+
+          if (!cancelled) {
+            setSearchedCompletedOrders({ term: trimmedDebouncedSearch, orders: localMatched });
+          }
+        }
+      } catch (err) {
+        console.warn('Dashboard completed orders DB search error:', err);
+        if (!cancelled) {
+          setSearchedCompletedOrders({ term: trimmedDebouncedSearch, orders: [] });
+        }
+      } finally {
+        if (!cancelled) {
+          setIsSearchingCompletedOrders(false);
+        }
+      }
+    };
+
+    runCompletedOrdersSearch();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [trimmedDebouncedSearch, todayDateStr, dbCompletedOrders]);
+
+  // Display DB search results when searching, or paginated orders otherwise
   const filteredCompletedOrders = useMemo(() => {
-    if (!debouncedSearchTerm.trim()) {
+    if (!isSearchActive) {
       return dbCompletedOrders;
     }
-    const term = debouncedSearchTerm.trim().toLowerCase();
-    return dbCompletedOrders.filter(order => {
+    if (searchedCompletedOrders && searchedCompletedOrders.term === trimmedSearch) {
+      return searchedCompletedOrders.orders;
+    }
+    const term = trimmedSearch.toLowerCase();
+    const basePool = searchedCompletedOrders?.orders?.length ? searchedCompletedOrders.orders : dbCompletedOrders;
+    return basePool.filter(order => {
       const vJoined = (order as any).vendors;
       const vFromLookup = order.vendor_id ? vendorLookup[order.vendor_id] : null;
       const vFromSuppliers = suppliers.find(s => s.id === order.vendor_id);
       const tradeName = vJoined?.trade_name || vFromLookup?.trade_name || vFromSuppliers?.trade_name || order.vendor_name || vJoined?.company_name || '';
       return tradeName.toLowerCase().includes(term);
     });
-  }, [dbCompletedOrders, debouncedSearchTerm, vendorLookup, suppliers]);
+  }, [isSearchActive, searchedCompletedOrders, dbCompletedOrders, trimmedSearch, vendorLookup, suppliers]);
 
   const formatTimeOnly = (dtStr?: string | null) => {
     if (!dtStr) return '-';
@@ -851,7 +1071,9 @@ export default function DashboardView({
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
+                        if (e.key === 'Enter') {
+                          triggerImmediateSearch();
+                        } else if (e.key === 'Escape') {
                           clearSearch();
                           setIsSearchOpen(false);
                         }
@@ -865,6 +1087,9 @@ export default function DashboardView({
                       className="w-32 sm:w-48 bg-transparent border-none p-0 text-xs text-gray-900 focus:outline-none focus:ring-0 caret-emerald-700 tracking-tight"
                       autoFocus
                     />
+                    {isSearchingCompletedOrders && (
+                      <Loader2 size={12} className="ml-1 animate-spin text-emerald-700 shrink-0" />
+                    )}
                     {searchTerm && (
                       <button
                         type="button"
@@ -890,7 +1115,12 @@ export default function DashboardView({
             </button>
           </div>
 
-          {filteredCompletedOrders.length === 0 ? (
+          {isSearchActive && (isSearchingCompletedOrders || trimmedSearch !== trimmedDebouncedSearch) && filteredCompletedOrders.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center gap-2 text-center py-12 text-gray-400 text-xs">
+              <Loader2 size={14} className="animate-spin text-emerald-700" />
+              <span>{t("Searching...") || "იძებნება..."}</span>
+            </div>
+          ) : filteredCompletedOrders.length === 0 ? (
             <div className="flex-1 flex items-center justify-center text-center py-12 text-gray-400 text-xs">
               {searchTerm.trim() ? (t("No matching orders found") || "შესაბამისი შეკვეთები ვერ მოიძებნა") : (t("No completed orders today") || "დღეს შესრულებული შეკვეთები არ მოიძებნა")}
             </div>

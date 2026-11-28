@@ -186,15 +186,64 @@ export interface Direction {
   is_deleted?: boolean;
 }
 
+export type AuditEntityType =
+  | 'order'
+  | 'vendor'
+  | 'vendor_contact'
+  | 'vehicle'
+  | 'user'
+  | 'communication'
+  | 'city'
+  | 'district'
+  | 'direction'
+  | 'warehouse';
+
+export type AuditActionType =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'restore'
+  | 'bulk_delete'
+  | 'bulk_assign'
+  | 'bulk_unassign'
+  | 'import'
+  | 'shift_finish'
+  | 'scheduled_create'
+  | 'account_update';
+
+export interface AuditFieldDiff {
+  old: any;
+  new: any;
+}
+
+export interface ResolvedAuditFieldDiff {
+  field: string;
+  label: string;
+  oldDisplay: string;
+  newDisplay: string;
+}
+
 export interface ChangeHistory {
   id: string;
-  date_time: string;          // თარიღი და დრო
-  employee_name: string;      // თანამშრომელი name (keep structural field name as is or adapt logger)
-  operation: string;          // ოპერაცია (მაგ: დამატება, განახლება, წაშლა)
-  field_name?: string;        // ველი
-  old_value?: string;         // ძველი მნიშვნელობა
-  new_value?: string;         // ახალი მნიშვნელობა
-  is_reverted?: boolean;      // ✅ Reverted status state
+  date_time: string;
+  actor_id?: string | null;
+  employee_name?: string | null; // Legacy fallback only; new rows resolve actor name live from profiles via actor_id
+  entity_type?: AuditEntityType | string | null;
+  entity_id?: string | null;
+  action?: AuditActionType | string | null;
+  operation: string;
+  field_name?: string | null;
+  old_value?: string | null;
+  new_value?: string | null;
+  changes?: Record<string, AuditFieldDiff> | null;
+  metadata?: Record<string, any> | null;
+  summary?: string | null;
+  is_reverted?: boolean;
+  // Live-resolved display properties (hydrated on read from current DB records, never stored as stale snapshots)
+  resolved_actor_name?: string;
+  resolved_entity_label?: string;
+  resolved_changes?: ResolvedAuditFieldDiff[];
+  resolved_summary?: string;
 }
 
 export interface Warehouse {

@@ -30,5 +30,6 @@ export {
   updateOrdersRouteRanks,
   createDatabaseOrderColumn,
   checkDuplicateOrder,
-  type BatchAssignCrewParams
+  type BatchAssignCrewParams,
+  type SaveOrderOptions
 } from './orders/orderMutations';

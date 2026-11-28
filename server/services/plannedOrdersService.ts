@@ -218,22 +218,29 @@ export async function generatePlannedOrders(options?: {
         } else if (inserted) {
           createdOrders.push(inserted);
           executionDetails.push(`Created order ${inserted.doc_number} for ${vendor.trade_name || vendor.company_name} on ${dateStr} (წამოღება: ${vendor.tanks_to_bring}, დატოვება: ${vendor.tanks_to_leave}).`);
-
-          // Record change in history table
-          try {
-            await supabaseAdmin.from('change_history').insert({
-              id: 'hist_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now().toString(36),
-              date_time: new Date().toISOString(),
-              employee_name: 'გეგმიური',
-              operation: 'ავტომატური შეკვეთა',
-              field_name: 'დოკუმენტის #',
-              old_value: '',
-              new_value: `${inserted.doc_number} (${vendor.trade_name || vendor.company_name})`
-            });
-          } catch (hErr) {
-            console.warn('Could not record change_history for planned order:', hErr);
-          }
         }
+      }
+    }
+
+    if (createdOrders.length > 0) {
+      try {
+        const lastDateParts = getTbilisiDateParts(datesToProcess[datesToProcess.length - 1]);
+        await supabaseAdmin.from('change_history').insert({
+          id: 'hist_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now().toString(36),
+          date_time: new Date().toISOString(),
+          actor_id: null,
+          entity_type: 'order',
+          entity_id: createdOrders.length === 1 ? createdOrders[0].id : null,
+          action: 'scheduled_create',
+          operation: 'order.scheduled_create',
+          metadata: {
+            count: createdOrders.length,
+            order_ids: createdOrders.slice(0, 50).map((o: any) => o.id),
+            weekday: lastDateParts.weekday,
+          },
+        });
+      } catch (hErr) {
+        console.warn('Could not record change_history batch for planned orders:', hErr);
       }
     }
 

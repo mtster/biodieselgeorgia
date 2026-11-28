@@ -5,7 +5,8 @@ import SupplierCommentsSidePanel from './SupplierCommentsSidePanel';
 import OrderCommunicationsSection from './OrderCommunicationsSection';
 import { t } from '../../utils/lang';
 import { getVendorById } from '../../lib/db';
-import { checkDuplicateOrder } from '../../services/orderService';
+import { checkDuplicateOrder, SaveOrderOptions } from '../../services/orderService';
+import { appCache } from '../../utils/cache';
 import ErrorModal from '../ErrorModal';
 
 interface Props {
@@ -16,7 +17,7 @@ interface Props {
   employees: User[];
   trucks: Truck[];
   currentEmployee: User;
-  onSave: (order: Order) => Promise<void> | void;
+  onSave: (order: Order, options?: SaveOrderOptions) => Promise<any> | void;
   onCancel: () => void;
   formRef?: React.RefObject<{ 
     save: (onSuccess?: (vendorId: string) => void) => void; 
@@ -25,8 +26,8 @@ interface Props {
   }>;
   isReadOnly?: boolean;
   onSavingStateChange?: (isSaving: boolean) => void;
-  onSaveCommunication?: (comm: Communication) => Promise<void> | void;
-  onDeleteCommunication?: (id: string) => Promise<void> | void;
+  onSaveCommunication?: (comm: Communication, options?: any) => Promise<any> | void;
+  onDeleteCommunication?: (id: string, metadataHint?: { vendor_id?: string | null; type?: string | null }) => Promise<void> | void;
 }
 
 export default function OrderForm({
@@ -129,11 +130,30 @@ export default function OrderForm({
     }
   }, [editingOrder.vendor_id, suppliers]);
 
+  const normalizeNullableNum = (v: any): number | null => {
+    if (v === undefined || v === null || v === '') return null;
+    const n = Number(v);
+    return isNaN(n) ? null : n;
+  };
+
+  const extractCalendarDate = (dateVal?: string | null): string => {
+    if (!dateVal) return '';
+    const d = new Date(dateVal);
+    if (!isNaN(d.getTime())) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+    return dateVal.includes('T') ? dateVal.split('T')[0] : dateVal.substring(0, 10);
+  };
+
   const hasOrderChanges = (): boolean => {
     if (!initialSnapshotRef.current || initialSnapshotRef.current.isNew) {
       return true;
     }
-    const initO = initialSnapshotRef.current.order;
+    const initO = initialSnapshotRef.current.order as Record<string, any>;
+    const currO = editingOrder as Record<string, any>;
     if (!initO) return true;
 
     const fieldsToCompare: (keyof Order)[] = [
@@ -149,12 +169,22 @@ export default function OrderForm({
       if (v1 !== v2) return true;
     }
 
-    if (Number(editingOrder.qty_requested || 0) !== Number(initO.qty_requested || 0)) return true;
+    if (normalizeNullableNum(editingOrder.qty_requested) !== normalizeNullableNum(initO.qty_requested)) return true;
     if (Number(editingOrder.tanks_to_bring || 0) !== Number(initO.tanks_to_bring || 0)) return true;
     if (Number(editingOrder.tanks_to_leave || 0) !== Number(initO.tanks_to_leave || 0)) return true;
     if (Number(editingOrder.fact_qty || 0) !== Number(initO.fact_qty || 0)) return true;
     if (Number(editingOrder.fact_tank_dropoff || 0) !== Number(initO.fact_tank_dropoff || 0)) return true;
     if (Number(editingOrder.fact_tank_pickup || 0) !== Number(initO.fact_tank_pickup || 0)) return true;
+
+    // Check dynamic custom_* columns
+    const customKeys = new Set<string>();
+    Object.keys(currO).forEach(k => { if (k.startsWith('custom_')) customKeys.add(k); });
+    Object.keys(initO).forEach(k => { if (k.startsWith('custom_')) customKeys.add(k); });
+    for (const k of customKeys) {
+      const v1 = (currO[k] ?? '').toString().trim();
+      const v2 = (initO[k] ?? '').toString().trim();
+      if (v1 !== v2) return true;
+    }
 
     // Check notes / comments array changes (add, edit, delete)
     const currentNotes = editingOrder.notes || [];
@@ -176,7 +206,9 @@ export default function OrderForm({
     }
 
     const cleanVendorId = String(editingOrder.vendor_id || '').trim().toLowerCase();
-    const supplierObj = suppliers.find(s => s.id === editingOrder.vendor_id || (s.id && String(s.id).trim().toLowerCase() === cleanVendorId));
+    const supplierObj =
+      (selectedSupplier && selectedSupplier.id === editingOrder.vendor_id ? selectedSupplier : null) ||
+      suppliers.find(s => s.id === editingOrder.vendor_id || (s.id && String(s.id).trim().toLowerCase() === cleanVendorId));
     const effectiveContactId = editingOrder.contact_id || supplierObj?.contacts?.find(c => c.is_default)?.id || supplierObj?.contacts?.[0]?.id || '';
     if (!effectiveContactId && supplierObj?.contacts && supplierObj.contacts.length > 0) {
       errs.contact_id = 'გთხოვთ აირჩიოთ კონტაქტი.';
@@ -194,26 +226,9 @@ export default function OrderForm({
       return;
     }
 
-    // Check if an active (non-deleted) order for this vendor for this date already exists
-    const isDuplicate = await checkDuplicateOrder(
-      editingOrder.vendor_id,
-      editingOrder.order_date,
-      editingOrder.id || undefined
-    );
-
-    if (isDuplicate) {
-      onSavingStateChange?.(false);
-      setErrorModal({
-        isOpen: true,
-        title: 'შეკვეთა უკვე არსებობს',
-        errorMsg: 'აღნიშნული მომწოდებლისთვის ამ თარიღში შეკვეთა უკვე არსებობს.'
-      });
-      return;
-    }
-
     setFieldErrors({});
 
-    // If no changes were made to an existing order, do not send unnecessary update request
+    // If no changes were made to an existing order, skip duplicate check and save completely
     if (!hasOrderChanges()) {
       onSavingStateChange?.(false);
       if (onSuccessCallback) {
@@ -224,15 +239,38 @@ export default function OrderForm({
       return;
     }
 
+    const isNewOrder = !initialSnapshotRef.current || initialSnapshotRef.current.isNew;
+    const initO = initialSnapshotRef.current?.order;
+    const vendorChanged = isNewOrder || (editingOrder.vendor_id || '') !== (initO?.vendor_id || '');
+    const rawDateChanged = (editingOrder.order_date || '') !== (initO?.order_date || '');
+    const orderCalendarDateChanged = isNewOrder || (rawDateChanged && extractCalendarDate(editingOrder.order_date) !== extractCalendarDate(initO?.order_date));
+
     onSavingStateChange?.(true);
 
+    // Only run duplicate order DB check when creating a new order or changing vendor / calendar date
+    if (isNewOrder || vendorChanged || orderCalendarDateChanged) {
+      const isDuplicate = await checkDuplicateOrder(
+        editingOrder.vendor_id,
+        editingOrder.order_date,
+        editingOrder.id || undefined
+      );
+
+      if (isDuplicate) {
+        onSavingStateChange?.(false);
+        setErrorModal({
+          isOpen: true,
+          title: 'შეკვეთა უკვე არსებობს',
+          errorMsg: 'აღნიშნული მომწოდებლისთვის ამ თარიღში შეკვეთა უკვე არსებობს.'
+        });
+        return;
+      }
+    }
+
     try {
-      // Build pickup date/time ISO values if completed
+      // Build pickup date/time ISO value only when transitioning into completed
       let finalOrder = { ...editingOrder };
-      if (finalOrder.status === 'completed') {
-        if (!finalOrder.pickup_date_time) {
-          finalOrder.pickup_date_time = new Date().toISOString();
-        }
+      if (finalOrder.status === 'completed' && !finalOrder.pickup_date_time && (isNewOrder || initO?.status !== 'completed')) {
+        finalOrder.pickup_date_time = new Date().toISOString();
       }
 
       const warehouseObj = warehouses.find(w => w.id === finalOrder.warehouse_id);
@@ -245,12 +283,25 @@ export default function OrderForm({
       );
 
       const finalVendorId = finalOrder.vendor_id || editingOrder.vendor_id;
+      const finalContactId = effectiveContactId || finalOrder.contact_id;
+      const resolvedContactObj = finalContactId
+        ? (
+            supplierObj?.contacts?.find(c => c.id === finalContactId) ||
+            appCache.get<any>(`vendor_contact_item_${finalContactId}`) ||
+            (finalOrder.contact?.id === finalContactId ? finalOrder.contact : undefined)
+          )
+        : undefined;
 
       const final: Order = {
         ...finalOrder,
         vendor_id: finalVendorId,
-        contact_id: effectiveContactId || finalOrder.contact_id,
-        qty_requested: (finalOrder.qty_requested !== undefined && finalOrder.qty_requested !== null && !isNaN(finalOrder.qty_requested)) ? Number(finalOrder.qty_requested) : undefined,
+        contact_id: finalContactId,
+        ...(resolvedContactObj ? {
+          contact: resolvedContactObj,
+          contact_name: resolvedContactObj.name || '',
+          contact_phone: resolvedContactObj.phone || ''
+        } : {}),
+        qty_requested: (finalOrder.qty_requested !== undefined && finalOrder.qty_requested !== null && (finalOrder.qty_requested as any) !== '' && !isNaN(Number(finalOrder.qty_requested))) ? Number(finalOrder.qty_requested) : undefined,
         tanks_to_bring: (finalOrder.tanks_to_bring !== undefined && finalOrder.tanks_to_bring !== null && !isNaN(finalOrder.tanks_to_bring)) ? Number(finalOrder.tanks_to_bring) : 0,
         tanks_to_leave: (finalOrder.tanks_to_leave !== undefined && finalOrder.tanks_to_leave !== null && !isNaN(finalOrder.tanks_to_leave)) ? Number(finalOrder.tanks_to_leave) : 0,
         vehicle_id: truckObj?.id || finalOrder.vehicle_id || undefined,
@@ -262,7 +313,16 @@ export default function OrderForm({
         companion_name: companionObj?.name || finalOrder.companion_name || ''
       };
 
-      await onSave(final);
+      const saveOptions: SaveOrderOptions = {
+        isNew: isNewOrder,
+        previousOrder: isNewOrder ? null : (initO || null),
+      };
+
+      const savedRes = await onSave(final, saveOptions);
+      if (savedRes === null) {
+        onSavingStateChange?.(false);
+        return;
+      }
       const targetVendorId = finalVendorId;
       onSavingStateChange?.(false);
       if (onSuccessCallback) {

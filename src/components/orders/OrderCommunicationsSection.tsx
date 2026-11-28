@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Communication, User, Vendor, VendorContact } from '../../types';
 import { t, formatDateTime, formatDate } from '../../utils/lang';
 import { StandardTable, ColumnConfig } from '../StandardTable';
-import { getCommunicationsPaginated, saveCommunication, deleteCommunication } from '../../services/communicationService';
+import { getCommunicationsPaginated, saveCommunication, deleteCommunication, SaveCommunicationOptions } from '../../services/communicationService';
 import { getVendorContacts } from '../../services/vendorService';
 import VendorCommunicationModal from '../vendors/VendorCommunicationModal';
 import ConfirmDeleteModal from '../ConfirmDeleteModal';
@@ -12,8 +12,8 @@ interface Props {
   vendor?: Vendor | null;
   users?: User[];
   currentUser?: User;
-  onSaveCommunication?: (comm: Communication) => Promise<void> | void;
-  onDeleteCommunication?: (id: string) => Promise<void> | void;
+  onSaveCommunication?: (comm: Communication, options?: SaveCommunicationOptions) => Promise<any> | void;
+  onDeleteCommunication?: (id: string, metadataHint?: { vendor_id?: string | null; type?: string | null }) => Promise<void> | void;
   title?: string;
   panelId?: string;
   selectedCommId?: string;
@@ -173,21 +173,25 @@ export default function OrderCommunicationsSection({
     };
   }, [currentUser, users]);
 
-  const handleSaveCommunication = async (payload: Communication) => {
+  const handleSaveCommunication = async (payload: Communication, options?: SaveCommunicationOptions) => {
     try {
+      let savedResult: Communication | null | void = undefined;
       if (onSaveCommunication) {
-        await onSaveCommunication(payload);
+        savedResult = await onSaveCommunication(payload, options);
       } else {
-        await saveCommunication(payload, activeUser.name, activeUser.id);
+        savedResult = await saveCommunication(payload, activeUser.name, activeUser.id, options);
       }
+      const savedComm = (savedResult && typeof savedResult === 'object' && 'id' in savedResult)
+        ? (savedResult as Communication)
+        : payload;
       setLoadedComms(prev => {
-        const idx = prev.findIndex(c => c.id === payload.id);
+        const idx = prev.findIndex(c => c.id === savedComm.id);
         if (idx >= 0) {
           const updated = [...prev];
-          updated[idx] = payload;
+          updated[idx] = savedComm;
           return updated;
         }
-        return [payload, ...prev];
+        return [savedComm, ...prev];
       });
       setIsCommModalOpen(false);
       setActiveComm(null);
@@ -206,10 +210,11 @@ export default function OrderCommunicationsSection({
   const handleConfirmDelete = async () => {
     if (!commToDelete) return;
     try {
+      const metadataHint = { vendor_id: commToDelete.vendor_id, type: commToDelete.type };
       if (onDeleteCommunication) {
-        await onDeleteCommunication(commToDelete.id);
+        await onDeleteCommunication(commToDelete.id, metadataHint);
       } else {
-        await deleteCommunication(commToDelete.id, activeUser.name);
+        await deleteCommunication(commToDelete.id, activeUser.name, activeUser.id, metadataHint);
       }
       setLoadedComms(prev => prev.filter(c => c.id !== commToDelete.id));
       setTotalCount(prev => Math.max(0, prev - 1));

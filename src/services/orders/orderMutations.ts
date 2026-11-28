@@ -1,15 +1,74 @@
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
-import { Order } from '../../types';
-import { trackChange } from '../historyService';
+import { Order, AuditFieldDiff } from '../../types';
+import { logAuditEvent, diffAuditFields, diffNotesOrComments } from '../historyService';
 import { KEY_ORDERS, KEY_TRUCKS as KEY_VEHICLES, getLocal, setLocal } from '../localStorage';
-import { notifyDbChange } from '../../lib/realtime';
+import { notifyDbChange, patchOrderInQueryCaches } from '../../lib/realtime';
 import { appCache } from '../../utils/cache';
 import { generateUuid, cleanUserUuid } from '../vendorService';
 import { isValidUuid } from './orderUtils';
 import { getRankBetween, sortOrdersByRouteRank } from '../../utils/lexorank';
 
-export async function saveOrder(order: Order, loggerName: string, currentUserId?: string): Promise<Order> {
-  const isNew = !order.id;
+const ORDER_AUDIT_FIELDS = [
+  'doc_number',
+  'status',
+  'order_date',
+  'vendor_id',
+  'warehouse_id',
+  'vehicle_id',
+  'driver_id',
+  'companion_id',
+  'qty_requested',
+  'fact_qty',
+  'tanks_to_bring',
+  'tanks_to_leave',
+  'fact_tank_pickup',
+  'fact_tank_dropoff',
+  'contact_id',
+];
+
+export interface SaveOrderOptions {
+  isNew?: boolean;
+  previousOrder?: Partial<Order> | null;
+}
+
+const normalizeOrderDate = (dateVal?: string | null): string => {
+  if (!dateVal) return new Date().toISOString();
+  if (typeof dateVal === 'string' && !dateVal.includes('Z') && !dateVal.includes('+') && !/-\d\d:\d\d$/.test(dateVal)) {
+    if (dateVal.includes('T')) {
+      const [datePart, timePart] = dateVal.split('T');
+      const [y, m, day] = datePart.split('-').map(Number);
+      const [h, min] = (timePart || '00:00').split(':').map(Number);
+      const local = new Date(y, (m || 1) - 1, day || 1, h || 0, min || 0);
+      return !isNaN(local.getTime()) ? local.toISOString() : dateVal;
+    } else {
+      const [y, m, day] = dateVal.split('-').map(Number);
+      const local = new Date(y, (m || 1) - 1, day || 1, 0, 0);
+      return !isNaN(local.getTime()) ? local.toISOString() : dateVal;
+    }
+  }
+  const d = new Date(dateVal);
+  return !isNaN(d.getTime()) ? d.toISOString() : dateVal;
+};
+
+const normalizeNullableNumber = (val: any): number | null => {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number(val);
+  return isNaN(n) ? null : n;
+};
+
+const normalizeNullableStr = (val: any): string | null => {
+  if (val === undefined || val === null) return null;
+  const s = String(val).trim();
+  return s === '' ? null : s;
+};
+
+export async function saveOrder(
+  order: Order,
+  loggerName: string,
+  currentUserId?: string,
+  options?: SaveOrderOptions
+): Promise<Order> {
+  const isNew = options?.isNew !== undefined ? options.isNew : !order.id;
 
   const createdByUuid = cleanUserUuid(isNew ? (currentUserId || order.created_by) : order.created_by);
 
@@ -33,7 +92,7 @@ export async function saveOrder(order: Order, loggerName: string, currentUserId?
     } catch {}
   }
 
-  const finalOrder = {
+  const finalOrder: Order & Record<string, any> = {
     ...order,
     id: isNew ? (order.id || generateUuid()) : order.id,
     route_rank: calculatedRank,
@@ -45,35 +104,16 @@ export async function saveOrder(order: Order, loggerName: string, currentUserId?
     notes: Array.isArray(order.notes) ? order.notes : (order.note ? [{ id: 'c-1', comment: order.note, date: new Date().toISOString(), user_name: 'System' }] : [])
   };
 
+  let previousDbOrder: Record<string, any> | null = null;
+  let changedFieldKeys = new Set<string>();
+  let shouldSyncVehicle = false;
+  let transitionedToCompleted = false;
+  let prevStatus: string | null = null;
 
   if (isSupabaseConfigured && supabase) {
     try {
-      const normalizeOrderDate = (dateVal?: string | null) => {
-        if (!dateVal) return new Date().toISOString();
-        if (typeof dateVal === 'string' && !dateVal.includes('Z') && !dateVal.includes('+') && !/-\d\d:\d\d$/.test(dateVal)) {
-          if (dateVal.includes('T')) {
-            const [datePart, timePart] = dateVal.split('T');
-            const [y, m, day] = datePart.split('-').map(Number);
-            const [h, min] = (timePart || '00:00').split(':').map(Number);
-            const local = new Date(y, (m || 1) - 1, day || 1, h || 0, min || 0);
-            return !isNaN(local.getTime()) ? local.toISOString() : dateVal;
-          } else {
-            const [y, m, day] = dateVal.split('-').map(Number);
-            const local = new Date(y, (m || 1) - 1, day || 1, 0, 0);
-            return !isNaN(local.getTime()) ? local.toISOString() : dateVal;
-          }
-        }
-        const d = new Date(dateVal);
-        return !isNaN(d.getTime()) ? d.toISOString() : dateVal;
-      };
-
       const normalizedOrderDate = normalizeOrderDate(finalOrder.order_date);
       finalOrder.order_date = normalizedOrderDate;
-
-      const completionTimestamp = finalOrder.status === 'completed'
-        ? (finalOrder.completed_at ? normalizeOrderDate(finalOrder.completed_at) : new Date().toISOString())
-        : null;
-      finalOrder.completed_at = completionTimestamp;
 
       // Resolve vehicle_id to valid UUID if plate or non-uuid identifier is present
       let resolvedVehicleId = isValidUuid(finalOrder.vehicle_id) ? finalOrder.vehicle_id : null;
@@ -101,14 +141,78 @@ export async function saveOrder(order: Order, loggerName: string, currentUserId?
         }
       }
 
-      // Whitelist only columns that exist in the Supabase `orders` table schema
+      // Build previousDbOrder from caller snapshot when available (avoids redundant pre-save SELECT)
+      if (!isNew) {
+        if (options?.previousOrder) {
+          const prev = options.previousOrder as Record<string, any>;
+          const prevVehicleId = isValidUuid(prev.vehicle_id) ? prev.vehicle_id : null;
+          previousDbOrder = {
+            order_date: prev.order_date ? normalizeOrderDate(prev.order_date) : null,
+            doc_number: prev.doc_number ?? '',
+            vendor_id: prev.vendor_id || null,
+            warehouse_id: prev.warehouse_id || null,
+            qty_requested: normalizeNullableNumber(prev.qty_requested),
+            tanks_to_leave: Number(prev.tanks_to_leave) || 0,
+            tanks_to_bring: Number(prev.tanks_to_bring) || 0,
+            pickup_date_time: prev.pickup_date_time ? normalizeOrderDate(prev.pickup_date_time) : null,
+            completed_at: prev.completed_at ? normalizeOrderDate(prev.completed_at) : null,
+            operator_id: isValidUuid(cleanUserUuid(prev.operator_id)) ? cleanUserUuid(prev.operator_id) : null,
+            created_by: isValidUuid(cleanUserUuid(prev.created_by)) ? cleanUserUuid(prev.created_by) : null,
+            driver_id: isValidUuid(cleanUserUuid(prev.driver_id)) ? cleanUserUuid(prev.driver_id) : null,
+            companion_id: isValidUuid(cleanUserUuid(prev.companion_id)) ? cleanUserUuid(prev.companion_id) : null,
+            vehicle_id: prevVehicleId,
+            fact_qty: Number(prev.fact_qty) || 0,
+            fact_tank_dropoff: Number(prev.fact_tank_dropoff) || 0,
+            fact_tank_pickup: Number(prev.fact_tank_pickup) || 0,
+            status: prev.status || 'registered',
+            sms_sent: Boolean(prev.sms_sent),
+            is_deleted: Boolean(prev.is_deleted),
+            contact_id: prev.contact_id || null,
+            route_rank: prev.route_rank || null,
+            notes: Array.isArray(prev.notes) ? prev.notes : [],
+            truck_plate: prev.truck_plate || '',
+          };
+          Object.keys(prev).forEach(k => {
+            if (k.startsWith('custom_')) {
+              previousDbOrder![k] = prev[k] ?? null;
+            }
+          });
+        } else {
+          try {
+            const { data: prevRow } = await supabase
+              .from('orders')
+              .select('doc_number, status, order_date, pickup_date_time, completed_at, vendor_id, warehouse_id, vehicle_id, driver_id, companion_id, operator_id, created_by, qty_requested, fact_qty, tanks_to_bring, tanks_to_leave, fact_tank_pickup, fact_tank_dropoff, contact_id, route_rank, sms_sent, is_deleted, notes')
+              .eq('id', finalOrder.id)
+              .maybeSingle();
+            previousDbOrder = prevRow || null;
+          } catch {
+            previousDbOrder = null;
+          }
+        }
+      }
+
+      prevStatus = previousDbOrder?.status || null;
+      transitionedToCompleted = finalOrder.status === 'completed' && (isNew || prevStatus !== 'completed');
+
+      const completionTimestamp = finalOrder.status === 'completed'
+        ? (
+            finalOrder.completed_at
+              ? normalizeOrderDate(finalOrder.completed_at)
+              : (transitionedToCompleted
+                  ? new Date().toISOString()
+                  : (previousDbOrder?.completed_at ? normalizeOrderDate(previousDbOrder.completed_at) : null))
+          )
+        : null;
+      finalOrder.completed_at = completionTimestamp;
+
+      // Whitelist only columns that exist in the Supabase `orders` table schema (plus dynamic custom_* columns)
       const dbOrder: Record<string, any> = {
         id: finalOrder.id,
         order_date: normalizedOrderDate,
         doc_number: finalOrder.doc_number,
         vendor_id: finalOrder.vendor_id,
         warehouse_id: finalOrder.warehouse_id || null,
-        qty_requested: finalOrder.qty_requested ?? null,
+        qty_requested: normalizeNullableNumber(finalOrder.qty_requested),
         tanks_to_leave: Number(finalOrder.tanks_to_leave) || 0,
         tanks_to_bring: Number(finalOrder.tanks_to_bring) || 0,
         pickup_date_time: finalOrder.pickup_date_time ? normalizeOrderDate(finalOrder.pickup_date_time) : null,
@@ -129,27 +233,90 @@ export async function saveOrder(order: Order, loggerName: string, currentUserId?
         notes: Array.isArray(finalOrder.notes) ? finalOrder.notes : []
       };
 
+      // Include any dynamic custom_* columns present on order or previousOrder
+      const customKeys = new Set<string>();
+      Object.keys(finalOrder).forEach(k => { if (k.startsWith('custom_')) customKeys.add(k); });
+      if (previousDbOrder) {
+        Object.keys(previousDbOrder).forEach(k => { if (k.startsWith('custom_')) customKeys.add(k); });
+      }
+      customKeys.forEach(k => {
+        dbOrder[k] = finalOrder[k] ?? null;
+      });
+
+      let shiftFinishedVehicleId: string | null = null;
+
       if (isNew) {
+        Object.keys(dbOrder).forEach(k => { if (k !== 'id') changedFieldKeys.add(k); });
         const { error } = await supabase.from('orders').insert([dbOrder]);
         if (error) throw error;
+      } else if (previousDbOrder) {
+        // Compute minimal partial PATCH payload containing only modified columns
+        const patchPayload: Record<string, any> = {};
+        const dateKeys = new Set(['order_date', 'pickup_date_time', 'completed_at']);
+        const numberKeys = new Set(['tanks_to_leave', 'tanks_to_bring', 'fact_qty', 'fact_tank_dropoff', 'fact_tank_pickup']);
+        const boolKeys = new Set(['sms_sent', 'is_deleted']);
+
+        for (const key of Object.keys(dbOrder)) {
+          if (key === 'id') continue;
+          const nextVal = dbOrder[key];
+          const prevVal = previousDbOrder[key];
+
+          let isDifferent = false;
+          if (key === 'notes') {
+            isDifferent = JSON.stringify(prevVal || []) !== JSON.stringify(nextVal || []);
+          } else if (dateKeys.has(key)) {
+            const pNorm = prevVal ? normalizeOrderDate(prevVal) : null;
+            const nNorm = nextVal ? normalizeOrderDate(nextVal) : null;
+            isDifferent = pNorm !== nNorm;
+          } else if (key === 'qty_requested') {
+            isDifferent = normalizeNullableNumber(prevVal) !== normalizeNullableNumber(nextVal);
+          } else if (numberKeys.has(key)) {
+            isDifferent = (Number(prevVal) || 0) !== (Number(nextVal) || 0);
+          } else if (boolKeys.has(key)) {
+            isDifferent = Boolean(prevVal) !== Boolean(nextVal);
+          } else {
+            isDifferent = normalizeNullableStr(prevVal) !== normalizeNullableStr(nextVal);
+          }
+
+          if (isDifferent) {
+            patchPayload[key] = nextVal;
+            changedFieldKeys.add(key);
+          }
+        }
+
+        if (normalizeNullableStr(previousDbOrder.truck_plate) !== normalizeNullableStr(finalOrder.truck_plate)) {
+          changedFieldKeys.add('truck_plate');
+        }
+
+        if (Object.keys(patchPayload).length > 0) {
+          const { error } = await supabase.from('orders').update(patchPayload).eq('id', dbOrder.id);
+          if (error) throw error;
+        }
       } else {
+        Object.keys(dbOrder).forEach(k => { if (k !== 'id') changedFieldKeys.add(k); });
         const { error } = await supabase.from('orders').update(dbOrder).eq('id', dbOrder.id);
         if (error) throw error;
       }
 
-      // Synchronize vehicle record in Supabase with assigned driver/assistant and shift finish timestamp
-      if (resolvedVehicleId || finalOrder.truck_plate) {
-        try {
-          const vDriverId = isValidUuid(finalOrder.driver_id) ? finalOrder.driver_id : null;
-          const vCompanionId = isValidUuid(finalOrder.companion_id) ? finalOrder.companion_id : null;
-          
-          const vehicleUpdates: Record<string, any> = {
-            driver_id: vDriverId,
-            companion_id: vCompanionId
-          };
+      // Synchronize vehicle record ONLY when crew, vehicle, status, or explicit shift finish actually changed
+      const vehicleChanged = isNew || !previousDbOrder || changedFieldKeys.has('vehicle_id') || changedFieldKeys.has('truck_plate');
+      const crewChanged = isNew || !previousDbOrder || changedFieldKeys.has('driver_id') || changedFieldKeys.has('companion_id');
+      const statusChanged = isNew || !previousDbOrder || changedFieldKeys.has('status');
+      const explicitShiftFinish = Boolean(finalOrder.last_shift_finished_at);
 
-          // If completing order, check if this is the last active order for today for this vehicle
-          if (finalOrder.status === 'completed') {
+      shouldSyncVehicle = Boolean(resolvedVehicleId || finalOrder.truck_plate) &&
+        (isNew || vehicleChanged || crewChanged || statusChanged || explicitShiftFinish);
+
+      if (shouldSyncVehicle) {
+        try {
+          const vehicleUpdates: Record<string, any> = {};
+          if (isNew || vehicleChanged || crewChanged) {
+            vehicleUpdates.driver_id = isValidUuid(finalOrder.driver_id) ? finalOrder.driver_id : null;
+            vehicleUpdates.companion_id = isValidUuid(finalOrder.companion_id) ? finalOrder.companion_id : null;
+          }
+
+          // Only check/set shift finish when explicitly passed or when transitioning INTO 'completed'
+          if (finalOrder.status === 'completed' && (explicitShiftFinish || transitionedToCompleted)) {
             let finishTimestamp = finalOrder.last_shift_finished_at;
             if (!finishTimestamp) {
               try {
@@ -177,19 +344,21 @@ export async function saveOrder(order: Order, loggerName: string, currentUserId?
 
             if (finishTimestamp) {
               vehicleUpdates.last_shift_finished_at = finishTimestamp;
+              finalOrder.last_shift_finished_at = finishTimestamp;
+              shiftFinishedVehicleId = resolvedVehicleId || finalOrder.truck_plate || null;
             }
-          } else if (finalOrder.status !== 'cancelled') {
-            // New or updated active order assigned to vehicle -> clear finished shift timestamp
+          } else if (finalOrder.status !== 'completed' && finalOrder.status !== 'cancelled' && (isNew || vehicleChanged || statusChanged)) {
+            // New or reactivated order assigned to vehicle -> clear finished shift timestamp
             vehicleUpdates.last_shift_finished_at = null;
           }
 
-          if (resolvedVehicleId) {
-            await supabase.from('vehicles').update(vehicleUpdates).eq('id', resolvedVehicleId);
-          } else if (finalOrder.truck_plate) {
-            await supabase.from('vehicles').update(vehicleUpdates).eq('plate_number', finalOrder.truck_plate.trim().toUpperCase());
-          }
+          if (Object.keys(vehicleUpdates).length > 0) {
+            if (resolvedVehicleId) {
+              await supabase.from('vehicles').update(vehicleUpdates).eq('id', resolvedVehicleId);
+            } else if (finalOrder.truck_plate) {
+              await supabase.from('vehicles').update(vehicleUpdates).eq('plate_number', finalOrder.truck_plate.trim().toUpperCase());
+            }
 
-          if ('last_shift_finished_at' in vehicleUpdates) {
             appCache.clear('vehicles');
             appCache.clear('trucks');
             notifyDbChange('vehicles', 'UPDATE', resolvedVehicleId || finalOrder.truck_plate);
@@ -198,16 +367,83 @@ export async function saveOrder(order: Order, loggerName: string, currentUserId?
           console.warn('Sync vehicle driver in saveOrder failed:', vSyncErr);
         }
       }
+
+      // Log structured audit event (non-blocking)
+      if (isNew) {
+        logAuditEvent({
+          entityType: 'order',
+          entityId: finalOrder.id,
+          action: 'create',
+          actorId: currentUserId,
+          metadata: dbOrder.vendor_id ? { vendor_id: dbOrder.vendor_id } : null,
+        });
+      } else {
+        const beforeSnapshot = previousDbOrder || getLocal<Order[]>(KEY_ORDERS, []).find(o => o.id === finalOrder.id) || null;
+        const fieldDiffs = diffAuditFields(beforeSnapshot, dbOrder, ORDER_AUDIT_FIELDS) || {};
+        const notesDiff = diffNotesOrComments(beforeSnapshot?.notes, dbOrder.notes);
+        if (notesDiff) {
+          fieldDiffs.notes = notesDiff;
+        }
+        if (Object.keys(fieldDiffs).length > 0) {
+          logAuditEvent({
+            entityType: 'order',
+            entityId: finalOrder.id,
+            action: 'update',
+            actorId: currentUserId,
+            changes: fieldDiffs,
+            metadata: dbOrder.vendor_id ? { vendor_id: dbOrder.vendor_id } : null,
+          });
+        }
+      }
+
+      if (shiftFinishedVehicleId) {
+        logAuditEvent({
+          entityType: 'vehicle',
+          entityId: shiftFinishedVehicleId,
+          action: 'shift_finish',
+          actorId: currentUserId,
+          metadata: { order_id: finalOrder.id },
+        });
+      }
     } catch (e) {
       console.error('Supabase saveOrder failed', e);
       throw e;
     }
+  } else {
+    // Local-only fallback audit
+    const localList = getLocal<Order[]>(KEY_ORDERS, []);
+    if (isNew) {
+      logAuditEvent({
+        entityType: 'order',
+        entityId: finalOrder.id,
+        action: 'create',
+        actorId: currentUserId,
+        metadata: finalOrder.vendor_id ? { vendor_id: finalOrder.vendor_id } : null,
+      });
+    } else {
+      const oldOrder = localList.find(o => o.id === finalOrder.id) || null;
+      prevStatus = oldOrder?.status || null;
+      transitionedToCompleted = finalOrder.status === 'completed' && prevStatus !== 'completed';
+      const fieldDiffs = diffAuditFields(oldOrder, finalOrder, ORDER_AUDIT_FIELDS) || {};
+      const notesDiff = diffNotesOrComments(oldOrder?.notes, finalOrder.notes);
+      if (notesDiff) fieldDiffs.notes = notesDiff;
+      if (Object.keys(fieldDiffs).length > 0) {
+        logAuditEvent({
+          entityType: 'order',
+          entityId: finalOrder.id,
+          action: 'update',
+          actorId: currentUserId,
+          changes: fieldDiffs,
+        });
+      }
+    }
   }
 
-  appCache.clear();
+  // Only clear order-specific in-memory cache entries (preserve cached vehicles, vendor contacts, and vendor searches!)
+  appCache.clear('orders');
 
-  // Synchronize local storage vehicle cache with assigned driver/assistant and shift finish timestamp
-  if (finalOrder.vehicle_id || finalOrder.truck_plate) {
+  // Synchronize local storage vehicle cache only when vehicle/crew/status actually changed
+  if (shouldSyncVehicle && (finalOrder.vehicle_id || finalOrder.truck_plate)) {
     const vList = getLocal<any[]>(KEY_VEHICLES, []);
     const cleanPlate = (finalOrder.truck_plate || '').trim().toUpperCase();
     const vIdx = vList.findIndex(t => 
@@ -226,28 +462,30 @@ export async function saveOrder(order: Order, loggerName: string, currentUserId?
         last_shift_finished_at: shiftFinishVal
       };
       setLocal(KEY_VEHICLES, vList);
-      notifyDbChange('vehicles', 'UPDATE', vList[vIdx].plate_number);
     }
   }
 
   const list = getLocal<Order[]>(KEY_ORDERS, []);
   if (isNew) {
     setLocal(KEY_ORDERS, [finalOrder, ...list]);
-    await trackChange(loggerName, 'Order created', 'Document #', '', finalOrder.doc_number);
   } else {
     // Check if status changed to completed to trigger SMS simulation
     const oldOrder = list.find(o => o.id === finalOrder.id);
-    if (oldOrder && oldOrder.status !== 'completed' && finalOrder.status === 'completed') {
+    if ((oldOrder && oldOrder.status !== 'completed' && finalOrder.status === 'completed') || transitionedToCompleted) {
       finalOrder.sms_sent = true;
       triggerSMS(finalOrder);
     }
     
     setLocal(KEY_ORDERS, list.map(item => item.id === finalOrder.id ? finalOrder : item));
-    await trackChange(loggerName, 'Order updated', 'Status', oldOrder?.status || '', finalOrder.status);
   }
 
-  // Update vendor's last_order_date on database if order is completed
-  if (finalOrder.status === 'completed' && finalOrder.vendor_id) {
+  // Update vendor's last_order_date ONLY when completing an order or changing vendor/date of a completed order
+  const shouldUpdateVendorLastOrderDate =
+    finalOrder.status === 'completed' &&
+    Boolean(finalOrder.vendor_id) &&
+    (isNew || !previousDbOrder || transitionedToCompleted || changedFieldKeys.has('vendor_id') || changedFieldKeys.has('order_date'));
+
+  if (shouldUpdateVendorLastOrderDate) {
     const orderDate = finalOrder.order_date || finalOrder.pickup_date_time || new Date().toISOString();
     if (isSupabaseConfigured && supabase) {
       void (async () => {
@@ -260,7 +498,22 @@ export async function saveOrder(order: Order, loggerName: string, currentUserId?
     }
   }
 
-  notifyDbChange('orders', isNew ? 'CREATE' : 'UPDATE', finalOrder.id);
+  const affectsActiveOrderCount = isNew
+    ? finalOrder.status === 'registered'
+    : (!previousDbOrder || prevStatus === 'registered' || finalOrder.status === 'registered');
+
+  if (!isNew && previousDbOrder) {
+    const ordersPatchedInPlace = patchOrderInQueryCaches(finalOrder, changedFieldKeys);
+    notifyDbChange('orders', 'UPDATE', finalOrder.id, {
+      skipLocalKeys: ordersPatchedInPlace ? ['orders'] : undefined,
+      affectsActiveOrderCount,
+    });
+  } else {
+    notifyDbChange('orders', isNew ? 'CREATE' : 'UPDATE', finalOrder.id, {
+      affectsActiveOrderCount,
+    });
+  }
+
   return finalOrder;
 }
 
@@ -292,7 +545,7 @@ export async function createDatabaseOrderColumn(columnName: string): Promise<voi
   }
 }
 
-export async function deleteOrder(id: string, docNum: string, loggerName: string): Promise<boolean> {
+export async function deleteOrder(id: string, _docNum: string, _loggerName: string, currentUserId?: string): Promise<boolean> {
   if (isSupabaseConfigured && supabase) {
     try {
       const { error } = await supabase.from('orders').update({ is_deleted: true }).eq('id', id);
@@ -308,7 +561,12 @@ export async function deleteOrder(id: string, docNum: string, loggerName: string
 
   const list = getLocal<Order[]>(KEY_ORDERS, []);
   setLocal(KEY_ORDERS, list.map(item => item.id === id ? { ...item, is_deleted: true } : item));
-  await trackChange(loggerName, 'Order deleted', 'Document #', docNum, '');
+  logAuditEvent({
+    entityType: 'order',
+    entityId: id,
+    action: 'delete',
+    actorId: currentUserId,
+  });
   notifyDbChange('orders', 'DELETE', id);
   return true;
 }
@@ -320,6 +578,7 @@ export interface BatchAssignCrewParams {
   truckPlate?: string;
   vehicleId?: string;
   loggerName: string;
+  actorId?: string;
 }
 
 /**
@@ -327,7 +586,7 @@ export interface BatchAssignCrewParams {
  * Eliminates sequential N-round-trip writes, repeated vehicle updates, and refetch cascades.
  */
 export async function batchAssignCrewToOrders(params: BatchAssignCrewParams): Promise<void> {
-  const { orderIds, driverId, companionId, truckPlate, vehicleId, loggerName } = params;
+  const { orderIds, driverId, companionId, truckPlate, vehicleId, actorId } = params;
   if (!orderIds || orderIds.length === 0) return;
 
   const cleanDriverId = isValidUuid(driverId) ? cleanUserUuid(driverId) : null;
@@ -455,23 +714,30 @@ export async function batchAssignCrewToOrders(params: BatchAssignCrewParams): Pr
   }
 
   // 5. Track single change history record for the entire batch
-  await trackChange(
-    loggerName,
-    'Batch crew assignment',
-    'Assigned vehicle/driver',
-    '',
-    `${orderIds.length} orders -> ${cleanPlate || 'vehicle'}`
-  );
+  logAuditEvent({
+    entityType: 'order',
+    action: 'bulk_assign',
+    actorId,
+    metadata: {
+      count: orderIds.length,
+      order_ids: orderIds.slice(0, 50),
+      vehicle_id: resolvedVehicleId || null,
+      driver_id: cleanDriverId || null,
+      companion_id: cleanCompanionId || null,
+    },
+  });
 
-  // 6. Clear cache and send exactly ONE notifyDbChange
-  appCache.clear();
+  // 6. Clear only order & vehicle caches and send exactly ONE notifyDbChange
+  appCache.clear('orders');
+  appCache.clear('vehicles');
+  appCache.clear('trucks');
   notifyDbChange('orders', 'UPDATE');
 }
 
 /**
  * Batches order deletions into a single database update query.
  */
-export async function batchDeleteOrders(orderIds: string[], docNums: string[], loggerName: string): Promise<boolean> {
+export async function batchDeleteOrders(orderIds: string[], _docNums: string[], _loggerName: string, actorId?: string): Promise<boolean> {
   if (!orderIds || orderIds.length === 0) return true;
 
   if (isSupabaseConfigured && supabase) {
@@ -494,15 +760,17 @@ export async function batchDeleteOrders(orderIds: string[], docNums: string[], l
   const list = getLocal<Order[]>(KEY_ORDERS, []);
   setLocal(KEY_ORDERS, list.map(item => idSet.has(item.id) ? { ...item, is_deleted: true } : item));
 
-  await trackChange(
-    loggerName,
-    'Batch orders deleted',
-    'Document #',
-    docNums.join(', '),
-    ''
-  );
+  logAuditEvent({
+    entityType: 'order',
+    action: 'bulk_delete',
+    actorId,
+    metadata: {
+      count: orderIds.length,
+      order_ids: orderIds.slice(0, 50),
+    },
+  });
 
-  appCache.clear();
+  appCache.clear('orders');
   notifyDbChange('orders', 'DELETE');
   return true;
 }
@@ -516,8 +784,9 @@ export async function batchUnassignCrewFromOrders(params: {
   orderIds: string[];
   orders?: Order[];
   loggerName: string;
+  actorId?: string;
 }): Promise<void> {
-  const { orderIds, orders: providedOrders, loggerName } = params;
+  const { orderIds, orders: providedOrders, actorId } = params;
   if (!orderIds || orderIds.length === 0) return;
 
   const localOrders = getLocal<Order[]>(KEY_ORDERS, []);
@@ -589,15 +858,17 @@ export async function batchUnassignCrewFromOrders(params: {
   });
   setLocal(KEY_ORDERS, updatedOrders);
 
-  await trackChange(
-    loggerName,
-    'Crew unassigned',
-    'Crew removed',
-    '',
-    `${orderIds.length} orders unassigned`
-  );
+  logAuditEvent({
+    entityType: 'order',
+    action: 'bulk_unassign',
+    actorId,
+    metadata: {
+      count: orderIds.length,
+      order_ids: orderIds.slice(0, 50),
+    },
+  });
 
-  appCache.clear();
+  appCache.clear('orders');
   notifyDbChange('orders', 'UPDATE');
 }
 
@@ -614,7 +885,7 @@ export async function updateOrdersRouteRanks(updates: { id: string; route_rank: 
     return o;
   });
   setLocal(KEY_ORDERS, updatedList);
-  appCache.clear();
+  appCache.clear('orders');
 
   // 2. Persist to database via server API (bypasses RLS) or direct Supabase fallback
   let persisted = false;
@@ -659,16 +930,20 @@ export async function checkDuplicateOrder(
 ): Promise<boolean> {
   if (!vendorId || !orderDate) return false;
 
-  const targetDateStr = orderDate.includes('T') ? orderDate.split('T')[0] : orderDate.substring(0, 10);
+  const normalizedTarget = normalizeOrderDate(orderDate);
+  const targetDateStr = normalizedTarget.includes('T') ? normalizedTarget.split('T')[0] : normalizedTarget.substring(0, 10);
 
-  // 1. Check Supabase
+  // 1. Check Supabase (bounded to target calendar date with limit(1))
   if (isSupabaseConfigured && supabase) {
     try {
       let q = supabase
         .from('orders')
-        .select('id, order_date, is_deleted')
+        .select('id')
         .eq('vendor_id', vendorId)
-        .eq('is_deleted', false);
+        .eq('is_deleted', false)
+        .gte('order_date', `${targetDateStr}T00:00:00.000Z`)
+        .lte('order_date', `${targetDateStr}T23:59:59.999Z`)
+        .limit(1);
 
       if (excludeOrderId) {
         q = q.neq('id', excludeOrderId);
@@ -676,13 +951,7 @@ export async function checkDuplicateOrder(
 
       const { data, error } = await q;
       if (!error && data && data.length > 0) {
-        const hasDuplicate = data.some(row => {
-          const rowDateStr = row.order_date
-            ? (row.order_date.includes('T') ? row.order_date.split('T')[0] : row.order_date.substring(0, 10))
-            : '';
-          return rowDateStr === targetDateStr;
-        });
-        if (hasDuplicate) return true;
+        return true;
       }
     } catch (e) {
       console.warn('Supabase checkDuplicateOrder warning:', e);

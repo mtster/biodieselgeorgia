@@ -13,6 +13,7 @@ import { getCommunicationsColumns } from '../communications/communicationsColumn
 import { usePaginatedCommunications } from '../../hooks/usePaginatedModuleQuery';
 import { useDebounce, useDebouncedSearch } from '../../hooks/useDebounce';
 import { getVendorById } from '../../services/vendorService';
+import { batchDeleteCommunications, SaveCommunicationOptions } from '../../services/communicationService';
 
 const defaultCommunicationsColumns: ManagedColumn[] = [
   { id: 'reminder_time', label: 'Reminder Time', visible: true },
@@ -33,8 +34,8 @@ interface Props {
   suppliers: Vendor[];
   employees: User[];
   currentEmployee: User;
-  onSave: (comm: Communication) => void;
-  onDelete: (id: string) => void;
+  onSave: (comm: Communication, options?: SaveCommunicationOptions) => Promise<any> | void;
+  onDelete: (id: string, metadataHint?: { vendor_id?: string | null; type?: string | null }) => void;
   onNavigateToOrdersWithVendor?: (vendorId: string) => void;
   initialEditingComm?: Communication | null;
   onClearInitialEditingComm?: () => void;
@@ -321,24 +322,40 @@ export default function CommunicationsView({
     setIsNew(false);
   };
 
-  const handleBulkDeleteExecute = () => {
-    selectedComms.forEach(id => {
-      onDelete(id);
-    });
-    setSelectedComms([]);
-    setShowBulkDeleteConfirm(false);
+  const handleBulkDeleteExecute = async () => {
+    if (!canDelete || selectedComms.length === 0) {
+      setSelectedComms([]);
+      setShowBulkDeleteConfirm(false);
+      return;
+    }
+    try {
+      await batchDeleteCommunications(
+        selectedComms,
+        currentEmployee?.name || 'System',
+        currentEmployee?.id
+      );
+    } catch (err) {
+      console.error('Failed to batch delete communications:', err);
+    } finally {
+      setSelectedComms([]);
+      setShowBulkDeleteConfirm(false);
+    }
   };
 
-  const handleSaveAll = (payload: Communication) => {
+  const handleSaveAll = (payload: Communication, saveOptions?: SaveCommunicationOptions) => {
     const cleanVId = payload.vendor_id ? String(payload.vendor_id).trim().toLowerCase() : '';
     const cleanUId = payload.user_id ? String(payload.user_id).trim().toLowerCase() : '';
     const cleanRId = payload.responsible_user_id ? String(payload.responsible_user_id).trim().toLowerCase() : '';
 
-    const supplierObj = suppliers.find(s => s.id === payload.vendor_id || (s.id && String(s.id).trim().toLowerCase() === cleanVId));
+    const supplierObj =
+      ((payload as any).vendor && (payload as any).vendor.id === payload.vendor_id ? (payload as any).vendor : null) ||
+      allSuppliers.find(s => s.id === payload.vendor_id || (s.id && String(s.id).trim().toLowerCase() === cleanVId));
     const employeeObj = employees.find(e => e.id === payload.user_id || (e.id && String(e.id).trim().toLowerCase() === cleanUId));
     const responsibleObj = employees.find(e => e.id === payload.responsible_user_id || (e.id && String(e.id).trim().toLowerCase() === cleanRId));
-    const defaultContactId = supplierObj?.contacts?.[0]?.id || '';
-    const defaultContactName = supplierObj?.contacts?.[0]?.name || '';
+
+    const isCreate = saveOptions?.isNew ?? (isNew || !payload.id);
+    const defaultContactId = isCreate ? (supplierObj?.contacts?.[0]?.id || '') : '';
+    const defaultContactName = isCreate ? (supplierObj?.contacts?.[0]?.name || '') : '';
 
     const resolvedVendorName = (supplierObj?.trade_name || supplierObj?.company_name) || payload.vendor_name || '';
 
@@ -346,13 +363,14 @@ export default function CommunicationsView({
       ...payload,
       vendor_id: payload.vendor_id || supplierObj?.id || '',
       vendor_name: resolvedVendorName,
+      vendor: supplierObj || (payload as any).vendor || null,
       user_name: employeeObj?.name || currentEmployee?.name || '',
       responsible_user_name: responsibleObj?.name || '',
       vendor_contact_id: payload.vendor_contact_id || defaultContactId,
       vendor_contact_name: payload.vendor_contact_name || defaultContactName
     };
 
-    onSave(final);
+    onSave(final, saveOptions);
     setEditingComm(null);
   };
 
@@ -372,48 +390,6 @@ export default function CommunicationsView({
         .map(emp => [emp.id, { id: emp.id, name: emp.name }])
     ).values()
   ).sort((a, b) => a.name.localeCompare(b.name));
-
-  const filtered = communications.filter(comm => {
-    const suppObj = suppliers.find(s => s.id === comm.vendor_id);
-    const sName = suppObj ? suppObj.trade_name : (comm.vendor_name || '');
-    const matchesSearch = sName.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          comm.comment.toLowerCase().includes(searchTerm.toLowerCase());
-
-    if (!matchesSearch) return false;
-
-    if (typeFilter && comm.type !== typeFilter) return false;
-
-    if (typeFilter === 'task') {
-      if (taskResponsibleFilter && comm.responsible_user_id !== taskResponsibleFilter) return false;
-      if (taskStatusFilter && comm.task_status !== taskStatusFilter) return false;
-    }
-    
-    if (supplierFilter) {
-      const matchDb = comm.vendor_id === supplierFilter;
-      const matchResolved = suppObj && suppObj.id === supplierFilter;
-      if (!matchDb && !matchResolved) return false;
-    }
-
-    if (userFilter) {
-      const resp = comm.responsible_user_id || comm.user_id || comm.created_by;
-      if (resp !== userFilter) return false;
-    }
-
-    if (startDate) {
-      const start = new Date(startDate);
-      start.setHours(0, 0, 0, 0);
-      const commDate = new Date(comm.date_time);
-      if (commDate < start) return false;
-    }
-    if (endDate) {
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      const commDate = new Date(comm.date_time);
-      if (commDate > end) return false;
-    }
-
-    return true;
-  });
 
   const columns = getCommunicationsColumns({
     suppliers: allSuppliers,
@@ -624,9 +600,9 @@ export default function CommunicationsView({
         currentUser={currentEmployee}
         canAddOrder={currentEmployee?.role === 'admin' || currentEmployee?.permissions?.['orders']?.includes('add')}
         onSave={handleSaveAll}
-        onSaveAndOrder={(payload, vendorId, isUnchanged) => {
+        onSaveAndOrder={(payload, vendorId, isUnchanged, saveOptions) => {
           if (!isUnchanged) {
-            handleSaveAll(payload);
+            handleSaveAll(payload, saveOptions);
           } else {
             setEditingComm(null);
           }
@@ -647,13 +623,19 @@ export default function CommunicationsView({
         onClose={() => setDeleteConfirmId(null)}
         onConfirm={() => {
           if (deleteConfirmId) {
-            onDelete(deleteConfirmId);
+            const match = editingComm?.id === deleteConfirmId
+              ? editingComm
+              : displayComms.find(c => c.id === deleteConfirmId);
+            onDelete(
+              deleteConfirmId,
+              match ? { vendor_id: match.vendor_id, type: match.type } : undefined
+            );
             setDeleteConfirmId(null);
             setEditingComm(null);
           }
         }}
         title={t("Delete Log Entry")}
-        message={t("Are you sure you want to delete this communication log entry? This operation is permanent.")}
+        message={t("Are you sure you want to delete this communication log entry?")}
       />
 
       {/* BULK DELETE CONFIRMATION MODAL */}
@@ -672,7 +654,7 @@ export default function CommunicationsView({
                 <strong className="font-semibold text-gray-800">
                   {selectedComms.length} {t("selected communication entries")}
                 </strong>
-                ? {t("This action cannot be undone.")}
+                ?
               </p>
             </div>
             <div className="flex gap-2.5 font-sans pt-2 select-none">
@@ -681,14 +663,14 @@ export default function CommunicationsView({
                 onClick={() => setShowBulkDeleteConfirm(false)}
                 className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
               >
-                {t("No, Keep Them")}
+                {t("Cancel")}
               </button>
               <button
                 type="button"
                 onClick={handleBulkDeleteExecute}
                 className="flex-1 py-2.5 px-4 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs transition cursor-pointer shadow-sm"
               >
-                {t("Yes, Delete")}
+                {t("Delete")}
               </button>
             </div>
           </div>

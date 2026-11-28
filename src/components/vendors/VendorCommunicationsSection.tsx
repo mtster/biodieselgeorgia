@@ -4,7 +4,7 @@ import { t, formatDateTime } from '../../utils/lang';
 import { StandardTable, ColumnConfig } from '../StandardTable';
 import { MessageSquare, Edit3, Trash2, Loader2 } from 'lucide-react';
 import AddButton from '../AddButton';
-import { getCommunicationsPaginated } from '../../services/communicationService';
+import { getCommunicationsPaginated, SaveCommunicationOptions } from '../../services/communicationService';
 
 interface Props {
   communications: Communication[];
@@ -15,8 +15,8 @@ interface Props {
   onAddComm: () => void;
   onEditComm: (comm: Communication) => void;
   onTriggerDeleteComm: (comm: Communication) => void;
-  onSaveCommunication?: (comm: Communication) => Promise<void> | void;
-  onDeleteCommunication?: (id: string) => Promise<void> | void;
+  onSaveCommunication?: (comm: Communication, options?: SaveCommunicationOptions) => Promise<any> | void;
+  onDeleteCommunication?: (id: string, metadataHint?: { vendor_id?: string | null; type?: string | null }) => Promise<void> | void;
 }
 
 export default function VendorCommunicationsSection({

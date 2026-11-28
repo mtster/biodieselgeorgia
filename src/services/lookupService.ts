@@ -1,6 +1,6 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { Warehouse, City, District, Direction } from '../types';
-import { trackChange } from './historyService';
+import { logAuditEvent, diffAuditFields } from './historyService';
 import { 
   KEY_WAREHOUSES, KEY_CITIES, KEY_DISTRICTS, KEY_DIRECTIONS,
   getLocal, setLocal 
@@ -79,7 +79,12 @@ export async function getWarehouses(): Promise<Warehouse[]> {
   return getLocal<Warehouse[]>(KEY_WAREHOUSES, DEFAULT_WAREHOUSES).filter(w => !w.is_deleted);
 }
 
-export async function saveWarehouse(wh: Warehouse, loggerName: string, currentUserId?: string): Promise<Warehouse> {
+export async function saveWarehouse(
+  wh: Warehouse,
+  _loggerName: string,
+  currentUserId?: string,
+  options?: { skipAudit?: boolean }
+): Promise<Warehouse> {
   const isNew = !wh.id;
   const createdBy = cleanUserUuid(isNew ? (currentUserId || wh.created_by) : (wh.created_by || currentUserId));
   const finalWh = {
@@ -87,6 +92,20 @@ export async function saveWarehouse(wh: Warehouse, loggerName: string, currentUs
     id: isNew ? 'wh-' + Math.random().toString(36).substring(2, 9) : wh.id,
     created_by: createdBy || wh.created_by
   };
+
+  let prevRow: Record<string, any> | null = null;
+  if (!isNew && !options?.skipAudit) {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data } = await supabase.from('warehouses').select('name').eq('id', finalWh.id).maybeSingle();
+        prevRow = data || null;
+      } catch {
+        prevRow = null;
+      }
+    } else {
+      prevRow = getLocal<Warehouse[]>(KEY_WAREHOUSES, DEFAULT_WAREHOUSES).find(item => item.id === finalWh.id) || null;
+    }
+  }
 
   if (isSupabaseConfigured && supabase) {
     try {
@@ -103,17 +122,35 @@ export async function saveWarehouse(wh: Warehouse, loggerName: string, currentUs
   const list = getLocal<Warehouse[]>(KEY_WAREHOUSES, DEFAULT_WAREHOUSES);
   if (isNew) {
     setLocal(KEY_WAREHOUSES, [...list, finalWh]);
-    await trackChange(loggerName, 'Warehouse added', 'Name', '', finalWh.name);
+    if (!options?.skipAudit) {
+      logAuditEvent({
+        entityType: 'warehouse',
+        entityId: finalWh.id,
+        action: 'create',
+        actorId: currentUserId,
+      });
+    }
     notifyDbChange('warehouses', 'CREATE', finalWh.id);
   } else {
     setLocal(KEY_WAREHOUSES, list.map(item => item.id === finalWh.id ? finalWh : item));
-    await trackChange(loggerName, 'Warehouse updated', 'Name', '', finalWh.name);
+    if (!options?.skipAudit) {
+      const diffs = diffAuditFields(prevRow, finalWh, ['name']);
+      if (diffs) {
+        logAuditEvent({
+          entityType: 'warehouse',
+          entityId: finalWh.id,
+          action: 'update',
+          actorId: currentUserId,
+          changes: diffs,
+        });
+      }
+    }
     notifyDbChange('warehouses', 'UPDATE', finalWh.id);
   }
   return finalWh;
 }
 
-export async function deleteWarehouse(id: string, name: string, loggerName: string): Promise<boolean> {
+export async function deleteWarehouse(id: string, _name: string, _loggerName: string, currentUserId?: string): Promise<boolean> {
   if (isSupabaseConfigured && supabase) {
     try {
       await supabase.from('warehouses').update({ is_deleted: true }).eq('id', id);
@@ -124,7 +161,12 @@ export async function deleteWarehouse(id: string, name: string, loggerName: stri
 
   const list = getLocal<Warehouse[]>(KEY_WAREHOUSES, DEFAULT_WAREHOUSES);
   setLocal(KEY_WAREHOUSES, list.map(item => item.id === id ? { ...item, is_deleted: true } : item));
-  await trackChange(loggerName, 'Warehouse deleted', 'Name', name, '');
+  logAuditEvent({
+    entityType: 'warehouse',
+    entityId: id,
+    action: 'delete',
+    actorId: currentUserId,
+  });
   notifyDbChange('warehouses', 'DELETE', id);
   return true;
 }
@@ -149,7 +191,12 @@ export async function getCities(): Promise<City[]> {
   return getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES).filter(item => !item.is_deleted);
 }
 
-export async function saveCity(city: City, loggerName: string, currentUserId?: string): Promise<City> {
+export async function saveCity(
+  city: City,
+  _loggerName: string,
+  currentUserId?: string,
+  options?: { skipAudit?: boolean }
+): Promise<City> {
   const isNew = !city.id;
   const createdBy = cleanUserUuid(isNew ? (currentUserId || city.created_by) : (city.created_by || currentUserId));
   const finalCity = {
@@ -157,6 +204,20 @@ export async function saveCity(city: City, loggerName: string, currentUserId?: s
     id: isNew ? 'city-' + Math.random().toString(36).substring(2, 9) : city.id,
     created_by: createdBy || city.created_by
   };
+
+  let prevRow: Record<string, any> | null = null;
+  if (!isNew && !options?.skipAudit) {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data } = await supabase.from('cities').select('name').eq('id', finalCity.id).maybeSingle();
+        prevRow = data || null;
+      } catch {
+        prevRow = null;
+      }
+    } else {
+      prevRow = getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES).find(item => item.id === finalCity.id) || null;
+    }
+  }
 
   if (isSupabaseConfigured && supabase) {
     try {
@@ -173,17 +234,35 @@ export async function saveCity(city: City, loggerName: string, currentUserId?: s
   const list = getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES);
   if (isNew) {
     setLocal(KEY_CITIES, [...list, finalCity]);
-    await trackChange(loggerName, 'City added', 'Name', '', finalCity.name);
+    if (!options?.skipAudit) {
+      logAuditEvent({
+        entityType: 'city',
+        entityId: finalCity.id,
+        action: 'create',
+        actorId: currentUserId,
+      });
+    }
     notifyDbChange('cities', 'CREATE', finalCity.id);
   } else {
     setLocal(KEY_CITIES, list.map(item => item.id === finalCity.id ? finalCity : item));
-    await trackChange(loggerName, 'City updated', 'Name', '', finalCity.name);
+    if (!options?.skipAudit) {
+      const diffs = diffAuditFields(prevRow, finalCity, ['name']);
+      if (diffs) {
+        logAuditEvent({
+          entityType: 'city',
+          entityId: finalCity.id,
+          action: 'update',
+          actorId: currentUserId,
+          changes: diffs,
+        });
+      }
+    }
     notifyDbChange('cities', 'UPDATE', finalCity.id);
   }
   return finalCity;
 }
 
-export async function deleteCity(id: string, name: string, loggerName: string): Promise<boolean> {
+export async function deleteCity(id: string, _name: string, _loggerName: string, currentUserId?: string): Promise<boolean> {
   if (isSupabaseConfigured && supabase) {
     try {
       await supabase.from('cities').update({ is_deleted: true }).eq('id', id);
@@ -194,7 +273,12 @@ export async function deleteCity(id: string, name: string, loggerName: string): 
 
   const list = getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES);
   setLocal(KEY_CITIES, list.map(item => item.id === id ? { ...item, is_deleted: true } : item));
-  await trackChange(loggerName, 'City deleted', 'Name', name, '');
+  logAuditEvent({
+    entityType: 'city',
+    entityId: id,
+    action: 'delete',
+    actorId: currentUserId,
+  });
   notifyDbChange('cities', 'DELETE', id);
   return true;
 }
@@ -218,7 +302,12 @@ export async function getDistricts(): Promise<District[]> {
   return getLocal<District[]>(KEY_DISTRICTS, DEFAULT_DISTRICTS);
 }
 
-export async function saveDistrict(dist: District, loggerName: string, currentUserId?: string): Promise<District> {
+export async function saveDistrict(
+  dist: District,
+  _loggerName: string,
+  currentUserId?: string,
+  options?: { skipAudit?: boolean }
+): Promise<District> {
   const isNew = !dist.id;
   const createdBy = cleanUserUuid(isNew ? (currentUserId || dist.created_by) : (dist.created_by || currentUserId));
   const finalDist = {
@@ -226,6 +315,20 @@ export async function saveDistrict(dist: District, loggerName: string, currentUs
     id: isNew ? 'dist-' + Math.random().toString(36).substring(2, 9) : dist.id,
     created_by: createdBy || dist.created_by
   };
+
+  let prevRow: Record<string, any> | null = null;
+  if (!isNew && !options?.skipAudit) {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data } = await supabase.from('districts').select('name, city_id').eq('id', finalDist.id).maybeSingle();
+        prevRow = data || null;
+      } catch {
+        prevRow = null;
+      }
+    } else {
+      prevRow = getLocal<District[]>(KEY_DISTRICTS, DEFAULT_DISTRICTS).find(item => item.id === finalDist.id) || null;
+    }
+  }
 
   if (isSupabaseConfigured && supabase) {
     try {
@@ -242,17 +345,35 @@ export async function saveDistrict(dist: District, loggerName: string, currentUs
   const list = getLocal<District[]>(KEY_DISTRICTS, DEFAULT_DISTRICTS);
   if (isNew) {
     setLocal(KEY_DISTRICTS, [...list, finalDist]);
-    await trackChange(loggerName, 'District added', 'Name', '', finalDist.name);
+    if (!options?.skipAudit) {
+      logAuditEvent({
+        entityType: 'district',
+        entityId: finalDist.id,
+        action: 'create',
+        actorId: currentUserId,
+      });
+    }
     notifyDbChange('districts', 'CREATE', finalDist.id);
   } else {
     setLocal(KEY_DISTRICTS, list.map(item => item.id === finalDist.id ? finalDist : item));
-    await trackChange(loggerName, 'District updated', 'Name', '', finalDist.name);
+    if (!options?.skipAudit) {
+      const diffs = diffAuditFields(prevRow, finalDist, ['name', 'city_id']);
+      if (diffs) {
+        logAuditEvent({
+          entityType: 'district',
+          entityId: finalDist.id,
+          action: 'update',
+          actorId: currentUserId,
+          changes: diffs,
+        });
+      }
+    }
     notifyDbChange('districts', 'UPDATE', finalDist.id);
   }
   return finalDist;
 }
 
-export async function deleteDistrict(id: string, name: string, loggerName: string): Promise<boolean> {
+export async function deleteDistrict(id: string, _name: string, _loggerName: string, currentUserId?: string): Promise<boolean> {
   if (isSupabaseConfigured && supabase) {
     try {
       await supabase.from('districts').update({ is_deleted: true }).eq('id', id);
@@ -263,7 +384,12 @@ export async function deleteDistrict(id: string, name: string, loggerName: strin
 
   const list = getLocal<District[]>(KEY_DISTRICTS, DEFAULT_DISTRICTS);
   setLocal(KEY_DISTRICTS, list.map(item => item.id === id ? { ...item, is_deleted: true } : item));
-  await trackChange(loggerName, 'District deleted', 'Name', name, '');
+  logAuditEvent({
+    entityType: 'district',
+    entityId: id,
+    action: 'delete',
+    actorId: currentUserId,
+  });
   notifyDbChange('districts', 'DELETE', id);
   return true;
 }
@@ -288,7 +414,12 @@ export async function getDirections(): Promise<Direction[]> {
   return getLocal<Direction[]>(KEY_DIRECTIONS, DEFAULT_DIRECTIONS).filter(item => !item.is_deleted);
 }
 
-export async function saveDirection(dir: Direction, loggerName: string, currentUserId?: string): Promise<Direction> {
+export async function saveDirection(
+  dir: Direction,
+  _loggerName: string,
+  currentUserId?: string,
+  options?: { skipAudit?: boolean }
+): Promise<Direction> {
   const isNew = !dir.id;
   const createdBy = cleanUserUuid(isNew ? (currentUserId || dir.created_by) : (dir.created_by || currentUserId));
   const finalDir = {
@@ -296,6 +427,20 @@ export async function saveDirection(dir: Direction, loggerName: string, currentU
     id: isNew ? 'dir-' + Math.random().toString(36).substring(2, 9) : dir.id,
     created_by: createdBy || dir.created_by
   };
+
+  let prevRow: Record<string, any> | null = null;
+  if (!isNew && !options?.skipAudit) {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data } = await supabase.from('directions').select('name').eq('id', finalDir.id).maybeSingle();
+        prevRow = data || null;
+      } catch {
+        prevRow = null;
+      }
+    } else {
+      prevRow = getLocal<Direction[]>(KEY_DIRECTIONS, DEFAULT_DIRECTIONS).find(item => item.id === finalDir.id) || null;
+    }
+  }
 
   if (isSupabaseConfigured && supabase) {
     try {
@@ -312,17 +457,35 @@ export async function saveDirection(dir: Direction, loggerName: string, currentU
   const list = getLocal<Direction[]>(KEY_DIRECTIONS, DEFAULT_DIRECTIONS);
   if (isNew) {
     setLocal(KEY_DIRECTIONS, [...list, finalDir]);
-    await trackChange(loggerName, 'Direction added', 'Name', '', finalDir.name);
+    if (!options?.skipAudit) {
+      logAuditEvent({
+        entityType: 'direction',
+        entityId: finalDir.id,
+        action: 'create',
+        actorId: currentUserId,
+      });
+    }
     notifyDbChange('directions', 'CREATE', finalDir.id);
   } else {
     setLocal(KEY_DIRECTIONS, list.map(item => item.id === finalDir.id ? finalDir : item));
-    await trackChange(loggerName, 'Direction updated', 'Name', '', finalDir.name);
+    if (!options?.skipAudit) {
+      const diffs = diffAuditFields(prevRow, finalDir, ['name']);
+      if (diffs) {
+        logAuditEvent({
+          entityType: 'direction',
+          entityId: finalDir.id,
+          action: 'update',
+          actorId: currentUserId,
+          changes: diffs,
+        });
+      }
+    }
     notifyDbChange('directions', 'UPDATE', finalDir.id);
   }
   return finalDir;
 }
 
-export async function deleteDirection(id: string, name: string, loggerName: string): Promise<boolean> {
+export async function deleteDirection(id: string, _name: string, _loggerName: string, currentUserId?: string): Promise<boolean> {
   if (isSupabaseConfigured && supabase) {
     try {
       await supabase.from('directions').update({ is_deleted: true }).eq('id', id);
@@ -333,7 +496,12 @@ export async function deleteDirection(id: string, name: string, loggerName: stri
 
   const list = getLocal<Direction[]>(KEY_DIRECTIONS, DEFAULT_DIRECTIONS);
   setLocal(KEY_DIRECTIONS, list.map(item => item.id === id ? { ...item, is_deleted: true } : item));
-  await trackChange(loggerName, 'Direction deleted', 'Name', name, '');
+  logAuditEvent({
+    entityType: 'direction',
+    entityId: id,
+    action: 'delete',
+    actorId: currentUserId,
+  });
   notifyDbChange('directions', 'DELETE', id);
   return true;
 }
