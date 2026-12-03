@@ -14,6 +14,7 @@ interface Props {
   cities?: City[];
   districts?: District[];
   onBack: () => void;
+  onNavigateToVendor?: (vendorId: string) => void;
 }
 
 export interface OverdueVendorRow {
@@ -61,6 +62,7 @@ export default function LastDeliveries({
   cities = [],
   districts = [],
   onBack,
+  onNavigateToVendor,
 }: Props) {
   const [searchTerm, setSearchTerm] = useState('');
   const todayKey = getLocalDateKey();
@@ -225,7 +227,13 @@ export default function LastDeliveries({
               </thead>
               <tbody className="divide-y divide-gray-100 bg-white">
                 {sortedDeliveryRows.map((row) => (
-                  <tr key={row.id} className="hover:bg-slate-50/80 transition-colors text-xs font-sans text-gray-700">
+                  <tr
+                    key={row.id}
+                    onClick={() => onNavigateToVendor?.(row.id)}
+                    className={`hover:bg-emerald-50/40 transition-colors text-xs font-sans text-gray-700 ${
+                      onNavigateToVendor ? 'cursor-pointer' : ''
+                    }`}
+                  >
                     <td className="py-3.5 px-4 font-mono font-semibold text-gray-500">
                       {row.id_code}
                     </td>

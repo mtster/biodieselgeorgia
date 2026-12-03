@@ -371,6 +371,11 @@ export default function App() {
                 warehouses={warehouses}
                 trucks={trucks}
                 currentUser={currentUser}
+                onNavigateToVendor={(vendorId) => {
+                  setSelectedVendorForEdit(undefined);
+                  setSelectedContactVendorId(vendorId);
+                  setActiveTab('vendors');
+                }}
               />
             )}
 

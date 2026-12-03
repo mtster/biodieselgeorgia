@@ -33,6 +33,7 @@ interface Props {
   warehouses?: WarehouseType[];
   trucks?: TruckType[];
   currentUser?: User | null;
+  onNavigateToVendor?: (vendorId: string) => void;
 }
 
 type ReportType = 'period' | 'vehicles' | 'warehouses' | 'suppliers' | 'regions' | 'managers' | 'turnover' | 'last_deliveries' | 'orders' | null;
@@ -46,6 +47,7 @@ export default function ReportsView({
   warehouses = [],
   trucks = [],
   currentUser = null,
+  onNavigateToVendor,
 }: Props) {
   const [selectedReport, setSelectedReport] = useState<ReportType>(null);
 
@@ -167,6 +169,7 @@ export default function ReportsView({
         cities={cities}
         districts={districts}
         onBack={() => setSelectedReport(null)}
+        onNavigateToVendor={onNavigateToVendor}
       />
     );
   }

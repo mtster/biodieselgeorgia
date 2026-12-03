@@ -93,34 +93,52 @@ export function useVendorsViewState({
   const [selectedVendors, setSelectedVendors] = useState<string[]>([]);
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
 
+  const handledInitialVendorIdRef = useRef<string | null>(null);
+
   // Auto-open and enrich vendor form if initialVendor or initialVendorId is supplied
   useEffect(() => {
     if (initialVendor) {
       setEditingVendor(initialVendor);
       setIsNew(false);
+      setIsReadOnly(false);
+      scrollMainToTop();
+      return;
     }
-    if (initialVendorId) {
-      let isMounted = true;
-      const cleanId = String(initialVendorId).trim();
-      const existing = (vendors || []).find(v => v.id === cleanId || String(v.id).trim().toLowerCase() === cleanId.toLowerCase()) ||
-                       (displayVendors || []).find(v => v.id === cleanId || String(v.id).trim().toLowerCase() === cleanId.toLowerCase());
-      if (existing) {
-        setEditingVendor(existing);
-        setIsNew(false);
-      } else {
-        getVendorById(cleanId).then(v => {
-          if (isMounted && v) {
-            setEditingVendor(v);
-            setIsNew(false);
-          }
-        }).catch(err => {
-          console.warn('Could not auto-open vendor form:', err);
-        });
-      }
-      return () => {
-        isMounted = false;
-      };
+    if (!initialVendorId) {
+      handledInitialVendorIdRef.current = null;
+      return;
     }
+
+    const cleanId = String(initialVendorId).trim();
+    if (handledInitialVendorIdRef.current === cleanId) {
+      return;
+    }
+
+    let isMounted = true;
+    const existing = (vendors || []).find(v => v.id === cleanId || String(v.id).trim().toLowerCase() === cleanId.toLowerCase()) ||
+                     (displayVendors || []).find(v => v.id === cleanId || String(v.id).trim().toLowerCase() === cleanId.toLowerCase());
+    if (existing) {
+      handledInitialVendorIdRef.current = cleanId;
+      setEditingVendor(JSON.parse(JSON.stringify(existing)));
+      setIsNew(false);
+      setIsReadOnly(false);
+      scrollMainToTop();
+    } else {
+      getVendorById(cleanId).then(v => {
+        if (isMounted && v) {
+          handledInitialVendorIdRef.current = cleanId;
+          setEditingVendor(JSON.parse(JSON.stringify(v)));
+          setIsNew(false);
+          setIsReadOnly(false);
+          scrollMainToTop();
+        }
+      }).catch(err => {
+        console.warn('Could not auto-open vendor form:', err);
+      });
+    }
+    return () => {
+      isMounted = false;
+    };
   }, [initialVendorId, initialVendor, vendors, displayVendors]);
 
   const handleCloseForm = () => {
