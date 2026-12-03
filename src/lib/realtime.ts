@@ -7,8 +7,8 @@ import { defaultPermissions } from '../components/users/UserForm';
 // Relational dependency map: maps updated DB table to all dependent Query Keys
 export const DB_DEPENDENCY_MAP: Record<string, string[]> = {
   profiles: ['users', 'orders', 'vendors', 'communications', 'contacts', 'trucks', 'change_history'],
-  vendors: ['vendors', 'contacts', 'communications', 'orders', 'change_history'],
-  orders: ['orders', 'change_history'],
+  vendors: ['vendors', 'contacts', 'communications', 'orders', 'change_history', 'overdue_vendors_report'],
+  orders: ['orders', 'change_history', 'overdue_vendors_report'],
   vendor_contacts: ['contacts', 'vendors', 'change_history'],
   communications: ['communications', 'change_history'],
   vendor_communications: ['communications', 'change_history'],

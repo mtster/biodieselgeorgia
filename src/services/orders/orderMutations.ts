@@ -502,14 +502,22 @@ export async function saveOrder(
     ? finalOrder.status === 'registered'
     : (!previousDbOrder || prevStatus === 'registered' || finalOrder.status === 'registered');
 
+  const affectsOverdueReport = isNew
+    ? finalOrder.status === 'completed'
+    : (!previousDbOrder || prevStatus === 'completed' || finalOrder.status === 'completed');
+
   if (!isNew && previousDbOrder) {
     const ordersPatchedInPlace = patchOrderInQueryCaches(finalOrder, changedFieldKeys);
+    const skipLocalKeys: string[] = [];
+    if (ordersPatchedInPlace) skipLocalKeys.push('orders');
+    if (!affectsOverdueReport) skipLocalKeys.push('overdue_vendors_report');
     notifyDbChange('orders', 'UPDATE', finalOrder.id, {
-      skipLocalKeys: ordersPatchedInPlace ? ['orders'] : undefined,
+      skipLocalKeys: skipLocalKeys.length > 0 ? skipLocalKeys : undefined,
       affectsActiveOrderCount,
     });
   } else {
     notifyDbChange('orders', isNew ? 'CREATE' : 'UPDATE', finalOrder.id, {
+      skipLocalKeys: !affectsOverdueReport ? ['overdue_vendors_report'] : undefined,
       affectsActiveOrderCount,
     });
   }

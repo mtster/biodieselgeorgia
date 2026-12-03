@@ -694,6 +694,9 @@ const GEORGIAN_DICTIONARY: Record<string, string> = {
   "No matching supplier records found for last deliveries.": "ბოლო მიწოდების შესაბამისი ჩანაწერები ვერ მოიძებნა.",
   "Avg:": "საშუალოდ:",
   "days": "დღე",
+  "Refresh": "განახლება",
+  "Retry": "თავიდან ცდა",
+  "Failed to load report data. Please try again.": "რეპორტის მონაცემების ჩატვირთვა ვერ მოხერხდა. გთხოვთ სცადოთ თავიდან.",
 
   // Settings & Vehicles / Warehouses / Cities additions
   "None": "არცერთი",

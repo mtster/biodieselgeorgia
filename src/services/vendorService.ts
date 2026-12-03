@@ -1562,6 +1562,21 @@ export async function saveVendor(
       skipLocalKeys.push('orders');
       skipLocalKeys.push('communications');
     }
+    const overdueAffected = [
+      'status',
+      'overdue_threshold_days',
+      'last_order_date',
+      'is_deleted',
+      'id_code',
+      'company_name',
+      'trade_name',
+      'city',
+      'district',
+      'manager_id',
+    ].some(k => changedFieldKeys.has(k));
+    if (!overdueAffected) {
+      skipLocalKeys.push('overdue_vendors_report');
+    }
     notifyDbChange('vendors', 'UPDATE', finalVendor.id, { skipLocalKeys });
   } else {
     notifyDbChange('vendors', 'CREATE', finalVendor.id);

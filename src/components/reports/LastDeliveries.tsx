@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { ChevronRight, Loader2 } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { ChevronRight, Loader2, RefreshCw, AlertCircle } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { Vendor, Order, User, City, District } from '../../types';
 import PageHeader from '../PageHeader';
 import CentralSearchBar from '../CentralSearchBar';
 import { t } from '../../utils/lang';
-import { supabase, isSupabaseConfigured } from '../../lib/supabase';
+import { fetchOverdueVendorsReport, OverdueVendorRawRow } from '../../services/overdueVendorsService';
 
 interface Props {
   suppliers: Vendor[];
@@ -13,34 +14,6 @@ interface Props {
   cities?: City[];
   districts?: District[];
   onBack: () => void;
-}
-
-// Highly reliable timezone-safe days difference function
-function getDaysDiff(dateStr: string): number {
-  if (!dateStr) return 0;
-  // Match YYYY-MM-DD format (e.g., "2026-06-29")
-  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) {
-    // Fallback to standard UTC matching if non-standard format
-    const lastDate = new Date(dateStr);
-    const today = new Date();
-    const utc1 = Date.UTC(lastDate.getFullYear(), lastDate.getMonth(), lastDate.getDate());
-    const utc2 = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-    return Math.floor((utc2 - utc1) / (1000 * 60 * 60 * 24));
-  }
-  
-  const year = parseInt(match[1], 10);
-  const month = parseInt(match[2], 10) - 1; // Month is 0-indexed in JS
-  const day = parseInt(match[3], 10);
-  
-  const lastDateUtc = Date.UTC(year, month, day);
-  
-  const today = new Date();
-  const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-  
-  const diffTime = todayUtc - lastDateUtc;
-  const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-  return diffDays < 0 ? 0 : diffDays;
 }
 
 export interface OverdueVendorRow {
@@ -58,10 +31,28 @@ export interface OverdueVendorRow {
   threshold: number;
 }
 
-// Module-level in-flight promise & result cache to prevent duplicate fetches across mounts
-let inFlightFetchPromise: Promise<{ vendors: Vendor[]; orders: Order[] }> | null = null;
-let cachedData: { vendors: Vendor[]; orders: Order[] } | null = null;
-let cachedOverdueRecords: OverdueVendorRow[] | null = null;
+function getLocalDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getStatusBadgeClass(status: string): string {
+  switch (status) {
+    case 'Active':
+      return 'bg-emerald-50 text-emerald-700';
+    case 'Under Negotiation':
+      return 'bg-amber-50 text-amber-700';
+    case 'Seasonal':
+      return 'bg-blue-50 text-blue-700';
+    case 'Unclear':
+      return 'bg-slate-100 text-slate-700';
+    default:
+      return 'bg-rose-50 text-rose-700';
+  }
+}
 
 export default function LastDeliveries({
   suppliers,
@@ -72,10 +63,26 @@ export default function LastDeliveries({
   onBack,
 }: Props) {
   const [searchTerm, setSearchTerm] = useState('');
-  const [overdueRecords, setOverdueRecords] = useState<OverdueVendorRow[]>(cachedOverdueRecords || []);
-  const [loading, setLoading] = useState(cachedOverdueRecords ? false : true);
+  const todayKey = getLocalDateKey();
 
-  // Helper maps to resolve city and district UUIDs to actual Georgian names
+  // Cached via TanStack Query with event-driven invalidation (DB_DEPENDENCY_MAP in realtime.ts).
+  // Stays instant across navigation until a relevant vendor or completed order changes,
+  // or until the calendar date rolls over at midnight.
+  const {
+    data: rawOverdueRows = [],
+    isLoading,
+    isFetching,
+    isError,
+    refetch,
+  } = useQuery<OverdueVendorRawRow[]>({
+    queryKey: ['overdue_vendors_report', todayKey],
+    queryFn: () => fetchOverdueVendorsReport(suppliers, orders),
+    staleTime: Infinity,
+    gcTime: 1000 * 60 * 30, // 30 minutes
+    refetchOnWindowFocus: false,
+  });
+
+  // Helper maps to resolve city, district, and manager IDs to Georgian names
   const cityMap = useMemo(() => {
     const map = new Map<string, string>();
     cities.forEach(c => {
@@ -96,182 +103,52 @@ export default function LastDeliveries({
     return map;
   }, [districts]);
 
-  const resolveCityName = (val?: string) => {
-    if (!val) return '—';
-    return cityMap.get(val) || val;
-  };
+  const userMap = useMemo(() => {
+    const map = new Map<string, string>();
+    users.forEach(u => {
+      if (u.id) map.set(u.id, u.name);
+    });
+    return map;
+  }, [users]);
 
-  const resolveDistrictName = (val?: string) => {
-    if (!val) return '';
-    return districtMap.get(val) || val;
-  };
+  const overdueRecords: OverdueVendorRow[] = useMemo(() => {
+    return rawOverdueRows.map(row => ({
+      id: row.id,
+      id_code: row.id_code || 'N/A',
+      company_name: row.company_name || '',
+      trade_name: row.trade_name || '',
+      city: row.city ? (cityMap.get(row.city) || row.city) : '—',
+      region: row.district ? (districtMap.get(row.district) || row.district) : '',
+      managerName: row.manager_id ? (userMap.get(row.manager_id) || t('Unassigned')) : t('Unassigned'),
+      status: row.status || 'Active',
+      finalDeliveryDate: row.final_delivery_date || t('No deliveries'),
+      daysAgo: Number(row.days_ago) || 0,
+      overdueDays: Number(row.overdue_days) || 0,
+      threshold: Number(row.threshold) || 0,
+    }));
+  }, [rawOverdueRows, cityMap, districtMap, userMap]);
 
-  useEffect(() => {
-    let isCancelled = false;
+  // Apply search filter (rows are already sorted by overdueDays descending)
+  const sortedDeliveryRows = useMemo(() => {
+    const trimmed = searchTerm.trim().toLowerCase();
+    const filtered = trimmed
+      ? overdueRecords.filter(row => {
+          const translatedStatus = t(row.status).toLowerCase();
+          return (
+            row.id_code.toLowerCase().includes(trimmed) ||
+            row.company_name.toLowerCase().includes(trimmed) ||
+            row.trade_name.toLowerCase().includes(trimmed) ||
+            row.city.toLowerCase().includes(trimmed) ||
+            row.region.toLowerCase().includes(trimmed) ||
+            row.managerName.toLowerCase().includes(trimmed) ||
+            row.status.toLowerCase().includes(trimmed) ||
+            translatedStatus.includes(trimmed)
+          );
+        })
+      : overdueRecords;
 
-    async function calculateOverdueVendors() {
-      if (cachedOverdueRecords && cachedOverdueRecords.length > 0) {
-        setOverdueRecords(cachedOverdueRecords);
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      try {
-        let activeSuppliers = (suppliers || []).filter(s => s && !s.is_deleted && s.status !== 'Closed' && s.status !== 'Cancelled');
-        let completedOrders = (orders || []).filter(o => o && (o.status === 'completed' || String(o.status).toLowerCase() === 'completed') && !o.is_deleted && o.order_date);
-
-        // If either suppliers or orders are not provided in props, load ONCE using shared in-flight promise
-        if ((activeSuppliers.length === 0 || completedOrders.length === 0) && isSupabaseConfigured && supabase) {
-          try {
-            if (cachedData) {
-              if (activeSuppliers.length === 0) activeSuppliers = cachedData.vendors;
-              if (completedOrders.length === 0) completedOrders = cachedData.orders;
-            } else {
-              if (!inFlightFetchPromise) {
-                inFlightFetchPromise = (async () => {
-                  const [vRes, oRes] = await Promise.all([
-                    supabase
-                      .from('vendors')
-                      .select('id, id_code, company_name, trade_name, city, district, manager_id, status, overdue_threshold_days, last_order_date, created_at')
-                      .eq('is_deleted', false)
-                      .neq('status', 'Closed')
-                      .neq('status', 'Cancelled'),
-                    supabase
-                      .from('orders')
-                      .select('vendor_id, order_date')
-                      .eq('is_deleted', false)
-                      .eq('status', 'completed')
-                      .order('order_date', { ascending: false })
-                  ]);
-                  const loadedVendors = (vRes.data || []) as Vendor[];
-                  const loadedOrders = (oRes.data || []) as Order[];
-                  cachedData = { vendors: loadedVendors, orders: loadedOrders };
-                  return cachedData;
-                })().finally(() => {
-                  inFlightFetchPromise = null;
-                });
-              }
-
-              const result = await inFlightFetchPromise;
-              if (activeSuppliers.length === 0) activeSuppliers = result.vendors;
-              if (completedOrders.length === 0) completedOrders = result.orders;
-            }
-          } catch (fetchErr) {
-            console.warn('Direct Supabase fetch error in LastDeliveries:', fetchErr);
-          }
-        }
-
-        const latestMap: Record<string, string> = {};
-        for (const ord of completedOrders) {
-          if (ord.vendor_id && (!latestMap[ord.vendor_id] || new Date(ord.order_date) > new Date(latestMap[ord.vendor_id]))) {
-            latestMap[ord.vendor_id] = ord.order_date;
-          }
-        }
-
-        if (isCancelled) return;
-
-        const calculated: OverdueVendorRow[] = [];
-
-        for (const s of activeSuppliers) {
-          let lastDateStr: string | null = null;
-          const orderDateFromList = latestMap[s.id];
-          const vendorLastOrderDate = s.last_order_date;
-
-          if (orderDateFromList && vendorLastOrderDate) {
-            lastDateStr = new Date(orderDateFromList) > new Date(vendorLastOrderDate) ? orderDateFromList : vendorLastOrderDate;
-          } else {
-            lastDateStr = orderDateFromList || vendorLastOrderDate || null;
-          }
-
-          const managerObj = users.find(u => u.id === s.manager_id);
-          const managerName = managerObj ? managerObj.name : t('Unassigned');
-
-          const resolvedCity = resolveCityName(s.city);
-          const resolvedDistrict = resolveDistrictName(s.district);
-
-          if (lastDateStr) {
-            const threshold = s.overdue_threshold_days;
-            if (threshold !== null && threshold !== undefined && threshold > 0) {
-              const daysAgo = getDaysDiff(lastDateStr);
-              const overdueDays = daysAgo - threshold;
-              if (overdueDays > 0) {
-                calculated.push({
-                  id: s.id,
-                  id_code: s.id_code || 'N/A',
-                  company_name: s.company_name || '',
-                  trade_name: s.trade_name || '',
-                  city: resolvedCity,
-                  region: resolvedDistrict,
-                  managerName,
-                  status: 'Active',
-                  finalDeliveryDate: lastDateStr.split('T')[0],
-                  daysAgo,
-                  overdueDays,
-                  threshold,
-                });
-              }
-            }
-          } else {
-            const daysSinceCreation = getDaysDiff(s.created_at || new Date().toISOString());
-            if (daysSinceCreation > 30) {
-              const overdueDays = daysSinceCreation - 30;
-              calculated.push({
-                id: s.id,
-                id_code: s.id_code || 'N/A',
-                company_name: s.company_name || '',
-                trade_name: s.trade_name || '',
-                city: resolvedCity,
-                region: resolvedDistrict,
-                managerName,
-                status: 'Active',
-                finalDeliveryDate: t('No deliveries'),
-                daysAgo: daysSinceCreation,
-                overdueDays,
-                threshold: 30,
-              });
-            }
-          }
-        }
-
-        calculated.sort((a, b) => b.overdueDays - a.overdueDays);
-        cachedOverdueRecords = calculated;
-
-        if (!isCancelled) {
-          setOverdueRecords(calculated);
-        }
-      } catch (err) {
-        console.error('Error calculating overdue vendors:', err);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    calculateOverdueVendors();
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [suppliers, orders, users, cityMap, districtMap]);
-
-  // Apply search filter
-  const deliveryRows = overdueRecords.filter(row => {
-    if (searchTerm) {
-      const term = searchTerm.toLowerCase();
-      return (
-        row.id_code.toLowerCase().includes(term) ||
-        row.company_name.toLowerCase().includes(term) ||
-        row.trade_name.toLowerCase().includes(term) ||
-        row.city.toLowerCase().includes(term) ||
-        row.region.toLowerCase().includes(term) ||
-        row.managerName.toLowerCase().includes(term) ||
-        row.status.toLowerCase().includes(term)
-      );
-    }
-    return true;
-  });
-
-  // Sort by overdueDays descending (highest to top, lowest to bottom)
-  const sortedDeliveryRows = [...deliveryRows].sort((a, b) => b.overdueDays - a.overdueDays);
+    return [...filtered].sort((a, b) => b.overdueDays - a.overdueDays);
+  }, [overdueRecords, searchTerm]);
 
   // Calculate metrics for summary row
   const totalSuppliers = sortedDeliveryRows.length;
@@ -286,6 +163,18 @@ export default function LastDeliveries({
         title={<>{t("Reports")} <ChevronRight size={20} className="text-gray-400 mx-1" /> {t("Last Deliveries")}</>}
         onBack={onBack}
         backButtonId="reports-last-deliveries-back"
+        actions={
+          <button
+            type="button"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-gray-200 text-gray-700 font-bold rounded-xl text-xs transition cursor-pointer shadow-xs disabled:opacity-60"
+            title={t("Refresh")}
+          >
+            <RefreshCw size={14} className={isFetching ? 'animate-spin text-emerald-700' : 'text-gray-500'} />
+            <span>{t("Refresh")}</span>
+          </button>
+        }
       />
 
       {/* FILTER BAR DESIGN */}
@@ -300,10 +189,24 @@ export default function LastDeliveries({
 
       {/* TABLE DATA SPREADSHEET CANVAS */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden flex flex-col relative text-left">
-        {loading ? (
+        {isLoading ? (
           <div className="flex flex-col items-center justify-center py-20 space-y-3">
             <Loader2 className="animate-spin text-emerald-600" size={32} />
             <p className="text-xs text-gray-450 italic font-medium">{t("Calculating live overdue statuses...")}</p>
+          </div>
+        ) : isError ? (
+          <div className="flex flex-col items-center justify-center py-20 space-y-3 px-4 text-center">
+            <AlertCircle className="text-rose-500" size={32} />
+            <p className="text-xs text-gray-600 font-medium">
+              {t("Failed to load report data. Please try again.")}
+            </p>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl text-xs transition cursor-pointer"
+            >
+              {t("Retry")}
+            </button>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -354,13 +257,7 @@ export default function LastDeliveries({
                     </td>
                     <td className="py-3.5 px-4">
                       <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold font-sans ${
-                          row.status === 'Active'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : row.status === 'Under Negotiation'
-                            ? 'bg-amber-50 text-amber-700'
-                            : 'bg-rose-50 text-rose-700'
-                        }`}
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold font-sans ${getStatusBadgeClass(row.status)}`}
                       >
                         {t(row.status)}
                       </span>
