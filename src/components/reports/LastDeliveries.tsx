@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { ChevronRight, Loader2, RefreshCw, AlertCircle } from 'lucide-react';
+import { ChevronRight, Loader2, AlertCircle } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Vendor, Order, User, City, District } from '../../types';
 import PageHeader from '../PageHeader';
@@ -71,7 +71,6 @@ export default function LastDeliveries({
   const {
     data: rawOverdueRows = [],
     isLoading,
-    isFetching,
     isError,
     refetch,
   } = useQuery<OverdueVendorRawRow[]>({
@@ -163,18 +162,6 @@ export default function LastDeliveries({
         title={<>{t("Reports")} <ChevronRight size={20} className="text-gray-400 mx-1" /> {t("Last Deliveries")}</>}
         onBack={onBack}
         backButtonId="reports-last-deliveries-back"
-        actions={
-          <button
-            type="button"
-            onClick={() => refetch()}
-            disabled={isFetching}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-gray-200 text-gray-700 font-bold rounded-xl text-xs transition cursor-pointer shadow-xs disabled:opacity-60"
-            title={t("Refresh")}
-          >
-            <RefreshCw size={14} className={isFetching ? 'animate-spin text-emerald-700' : 'text-gray-500'} />
-            <span>{t("Refresh")}</span>
-          </button>
-        }
       />
 
       {/* FILTER BAR DESIGN */}
