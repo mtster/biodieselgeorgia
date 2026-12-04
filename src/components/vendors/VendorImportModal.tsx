@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   FileSpreadsheet, X, Upload, CheckCircle, Loader2, Users, MapPin, 
-  AlertCircle, ChevronRight, Info, Sparkles, Check, Database, Compass, Home
+  AlertCircle, ChevronRight, Info, Sparkles, Check, Database, Compass, Home,
+  ArrowLeft, Wrench
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { saveCity, saveDistrict, saveDirection, saveWarehouse } from '../../services/lookupService';
@@ -10,6 +12,15 @@ import { saveVendor, getVendors, generateUuid } from '../../services/vendorServi
 import { logAuditEvent } from '../../services/historyService';
 import { City, District, Direction, User, Vendor, Warehouse } from '../../types';
 import { isSupabaseConfigured, supabase } from '../../lib/db';
+import {
+  extractWorksheetGrid,
+  findVendorHeaderRowIndex,
+  normalizeExcelCompanyCode,
+  parseExcelBankAccount,
+  parseExcelPrice,
+  resolveVendorColumnIndices,
+} from '../../utils/vendorExcelParser';
+import VendorPriceBankFixFlow from './VendorPriceBankFixFlow';
 
 interface Props {
   isOpen: boolean;
@@ -23,6 +34,7 @@ interface Props {
   onComplete: () => void;
 }
 
+type ModalMode = 'choose' | 'import' | 'fix_price_bank';
 type Step = 'upload' | 'scanning' | 'resolve' | 'check' | 'importing' | 'success';
 
 interface ManagerFormState {
@@ -40,91 +52,6 @@ interface ExistingMatchingVendor {
   id_code: string;
 }
 
-// Normalized excel header map matching
-const normalizationMapping: Record<string, string> = {
-  // Trade Name
-  "ობიექტისდასახელება": "trade_name",
-  "ობიექტისდასახელება:": "trade_name",
-  "ობიექტი": "trade_name",
-  "tradename": "trade_name",
-  
-  // Legal Company Name
-  "იურ.დასხ.": "company_name",
-  "იურ.დასხ": "company_name",
-  "იურიდიულიდასახელება": "company_name",
-  "companyname": "company_name",
-
-  // ID / Tax Code
-  "ს/კ": "id_code",
-  "საიდენტიფიკაციოკოდი": "id_code",
-  "idcode": "id_code",
-
-  // Address
-  "ფაქტიურიმისამართი": "address",
-  "მისამართი": "address",
-
-  // District
-  "რაიონი": "district",
-  "უბანი": "district",
-
-  // Direction
-  "მიმართულება": "direction",
-
-  // Bank Account
-  "საბანკოანგარიში": "bank_account",
-  "საბანკორეკვიზიტები": "bank_account",
-  "ანგარიში": "bank_account",
-
-  // Price
-  "ფასი": "price_per_liter",
-  "ლიტრისფასი": "price_per_liter",
-  "ფასი(თეთრი)": "price_per_liter",
-
-  // Email
-  "მეილები": "email",
-  "საკონტაქტომეილი": "email",
-  "მეილი": "email",
-  "email": "email",
-
-  // Contacts
-  "კონტაქტები": "contact_cell",
-  "კონტაქტი": "contact_cell",
-  "საკონტაქტოპირი": "contact_cell",
-  "ბუღალტერისსაკონტაქტო": "accountant_cell",
-
-  // City / Location
-  "ქალაქი": "city",
-  "მდებარეობა": "city",
-
-  // Code
-  "კოდი": "company_code",
-  "ობიექტისკოდი": "company_code",
-
-  // Warehouse
-  "მინიჭებულისაწყობი": "warehouse",
-  "საწყობი": "warehouse",
-
-  // Sales Manager
-  "გაყიდვებისმენეჯერი": "manager",
-  "მენეჯერი": "manager",
-
-  // Operations Manager / Operator
-  "ოპერაციებისმენეჯერი": "operator",
-  "ოპერატორი": "operator",
-
-  // Status
-  "სტატუსი": "status"
-};
-
-const normalizeHeader = (h: any): string => {
-  if (!h) return '';
-  return h.toString()
-    .replace(/["'\n\r]/g, '')
-    .replace(/\s+/g, '')
-    .trim()
-    .toLowerCase();
-};
-
 const transliterateName = (name: string): string => {
   const geoToLat: Record<string, string> = {
     'ა': 'a', 'ბ': 'b', 'გ': 'g', 'დ': 'd', 'ე': 'e', 'ვ': 'v', 'ზ': 'z', 'თ': 't', 'ი': 'i',
@@ -138,6 +65,8 @@ const transliterateName = (name: string): string => {
 export default function VendorImportModal({ 
   isOpen, onClose, warehouses, users, cities, districts, directions = [], currentUser, onComplete 
 }: Props) {
+  const [mode, setMode] = useState<ModalMode>('choose');
+  const [isFixBusy, setIsFixBusy] = useState<boolean>(false);
   const [step, setStep] = useState<Step>('upload');
   const [file, setFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -189,6 +118,8 @@ export default function VendorImportModal({
   // Reset states upon reopening
   useEffect(() => {
     if (isOpen) {
+      setMode('choose');
+      setIsFixBusy(false);
       setStep('upload');
       setFile(null);
       setErrorMsg(null);
@@ -262,40 +193,39 @@ export default function VendorImportModal({
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
+        const buffer = evt.target?.result;
+        const wb = XLSX.read(buffer, { type: 'array' });
         const wsname = wb.SheetNames[0];
         const ws = wb.Sheets[wsname];
-        const data = XLSX.utils.sheet_to_json(ws, { header: 1 });
+        const { rows: data, colStart } = extractWorksheetGrid(ws);
 
         if (data.length <= 1) {
           throw new Error('ატვირთული Excel ფაილი ცარიელია ან არ გააჩნია სვეტების სათაურები.');
         }
 
-        // Map headers
-        const headers = data[0] as any[];
-        const headerIndices: Record<string, number> = {};
-        
-        headers.forEach((h: any, idx: number) => {
-          const norm = normalizeHeader(h);
-          const mappedField = normalizationMapping[norm];
-          if (mappedField) {
-            headerIndices[mappedField] = idx;
-          }
-        });
+        // Map headers using shared merged-cell-aware & duplicate-header-safe matcher
+        const headerRowIdx = findVendorHeaderRowIndex(data);
+        const { indices: headerIndices } = resolveVendorColumnIndices(data, headerRowIdx, colStart);
 
         // Ensure trade name header was mapped
         if (headerIndices['trade_name'] === undefined) {
           throw new Error('ვერ მოხერხდა "ობიექტის დასახელება" სვეტის იდენტიფიცირება Excel ფაილში. გთხოვთ შეამოწმოთ სვეტები.');
         }
 
-        // Parse rows
-        const parsedRowsClean = data.slice(1).map((row: any, rIdx: number) => {
-          const val = (field: string) => {
+        // Parse rows preserving exact price (GEL or 0 when empty) and exact bank_account ("" when empty)
+        const parsedRowsClean = data.slice(headerRowIdx + 1).map((row: any, rIdx: number) => {
+          const rawVal = (field: string) => {
             const idx = headerIndices[field];
-            if (idx === undefined || row[idx] === undefined || row[idx] === null) return '';
-            return row[idx].toString().trim();
+            if (idx === undefined) return undefined;
+            return row[idx];
           };
+          const val = (field: string) => {
+            const v = rawVal(field);
+            if (v === undefined || v === null) return '';
+            return v.toString().trim();
+          };
+
+          const parsedPrice = parseExcelPrice(rawVal('price_per_liter'));
 
           return {
             row_id: `row-${rIdx}`,
@@ -303,13 +233,14 @@ export default function VendorImportModal({
             company_name: val('company_name') || val('trade_name'),
             id_code: val('id_code') || '204857392',
             address: val('address'),
-            bank_account: val('bank_account'),
-            price_per_liter: parseFloat(val('price_per_liter').replace(',', '.')) || 0.05,
+            bank_account: parseExcelBankAccount(rawVal('bank_account')),
+            price_per_liter: parsedPrice.isInvalid ? 0 : parsedPrice.value,
             city: val('city') || 'თბილისი',
             district: val('district') || 'ვაკე',
             direction: val('direction'),
             warehouse: val('warehouse'),
-            company_code: val('company_code'),
+            company_code: normalizeExcelCompanyCode(rawVal('company_code')),
+            email: val('email'),
             status: val('status') || 'Active',
             contact_cell: val('contact_cell'),
             accountant_cell: val('accountant_cell'),
@@ -411,7 +342,7 @@ export default function VendorImportModal({
       setErrorMsg('ფაილის წაკითხვა ვერ მოხერხდა.');
       setStep('upload');
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   // Prepare Check Step: Query existing database records to calculate duplicates/matches
@@ -428,13 +359,20 @@ export default function VendorImportModal({
     let dbVendors: ExistingMatchingVendor[] = [];
     if (isSupabaseConfigured && supabase) {
       try {
-        const { data, error } = await supabase
-          .from('vendors')
-          .select('id, id_code, company_name, trade_name, company_code')
-          .eq('is_deleted', false)
-          .range(0, 10000);
-        if (!error && data) {
-          dbVendors = data;
+        const pageSize = 1000;
+        let offset = 0;
+        while (true) {
+          const { data, error } = await supabase
+            .from('vendors')
+            .select('id, id_code, company_name, trade_name, company_code')
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+            .range(offset, offset + pageSize - 1);
+          if (error) break;
+          const batch = (data || []) as ExistingMatchingVendor[];
+          dbVendors.push(...batch);
+          if (batch.length < pageSize) break;
+          offset += pageSize;
         }
       } catch (err) {
         console.warn('Failed to query existing vendors directly from Supabase', err);
@@ -892,11 +830,11 @@ export default function VendorImportModal({
             company_name: row.company_name || row.trade_name,
             trade_name: row.trade_name,
             company_code: uniqueCompCode,
-            bank_account: row.bank_account || 'GE00TB0000000000000000',
+            bank_account: row.bank_account || '',
             city: mappedCityId,
             district: mappedDistrictId,
             address: row.address || 'Imported Address',
-            price_per_liter: row.price_per_liter || 0.05,
+            price_per_liter: typeof row.price_per_liter === 'number' && !isNaN(row.price_per_liter) ? row.price_per_liter : 0,
             warehouse_id: mappedWarehouseId,
             manager_id: mappedManagerId,
             operator_id: mappedOperatorId,
@@ -948,19 +886,31 @@ export default function VendorImportModal({
     }
   };
 
-  return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 font-sans">
-      <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-5 shadow-2xl border border-gray-100 flex flex-col max-h-[85vh] overflow-hidden animate-in zoom-in-95 duration-150">
+  const modalNode = (
+    <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] z-[110] font-sans">
+      <div
+        className={`bg-white rounded-2xl w-full p-6 space-y-5 shadow-2xl border border-gray-100 flex flex-col max-h-[88vh] overflow-hidden animate-in zoom-in-95 duration-150 ${
+          mode === 'fix_price_bank' ? 'max-w-4xl' : 'max-w-2xl'
+        }`}
+      >
         
         {/* HEADER AREA */}
         <div className="flex items-center justify-between border-b border-gray-100 pb-3 flex-shrink-0">
           <h3 className="font-extrabold text-sm text-gray-800 flex items-center gap-2">
-            <FileSpreadsheet className="text-emerald-700" size={18} />
-            მონაცემების იმპორტი ექსელიდან
+            {mode === 'fix_price_bank' ? (
+              <Wrench className="text-emerald-700" size={18} />
+            ) : (
+              <FileSpreadsheet className="text-emerald-700" size={18} />
+            )}
+            {mode === 'choose'
+              ? 'იმპორტი Excel-იდან'
+              : mode === 'fix_price_bank'
+              ? 'ფასის და საბანკო ანგარიშის გასწორება'
+              : 'მონაცემების იმპორტი ექსელიდან'}
           </h3>
           <button 
             onClick={onClose} 
-            disabled={step === 'scanning' || step === 'importing'}
+            disabled={(mode === 'import' && (step === 'scanning' || step === 'importing')) || isFixBusy}
             className="text-gray-400 hover:text-gray-600 disabled:opacity-30 cursor-pointer"
           >
             <X size={16} />
@@ -969,6 +919,73 @@ export default function VendorImportModal({
 
         {/* WIZARD SCREENS CONTAINER */}
         <div className="flex-1 overflow-y-auto pr-1">
+          {/* INITIAL MODE SELECTION SCREEN */}
+          {mode === 'choose' && (
+            <div className="space-y-4 py-1 animate-in fade-in duration-150">
+              <p className="text-xs text-gray-500">
+                აირჩიეთ სასურველი ოპერაცია Excel ფაილებთან სამუშაოდ:
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('import');
+                    setStep('upload');
+                    setErrorMsg(null);
+                  }}
+                  className="group text-left p-5 rounded-2xl border border-gray-200 hover:border-emerald-500 hover:bg-emerald-50/30 transition-all cursor-pointer flex flex-col gap-3 shadow-xs"
+                >
+                  <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-100 flex items-center justify-center group-hover:bg-emerald-100 transition-colors">
+                    <FileSpreadsheet size={20} />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="font-extrabold text-sm text-gray-900 group-hover:text-emerald-900">
+                      იმპორტი
+                    </h4>
+                    <p className="text-xs text-gray-500 leading-relaxed">
+                      ახალი მომწოდებლების, კონტაქტების და მონაცემების იმპორტი Excel ფაილიდან.
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('fix_price_bank');
+                    setErrorMsg(null);
+                  }}
+                  className="group text-left p-5 rounded-2xl border border-gray-200 hover:border-emerald-500 hover:bg-emerald-50/30 transition-all cursor-pointer flex flex-col gap-3 shadow-xs"
+                >
+                  <div className="w-11 h-11 rounded-xl bg-sky-50 text-sky-700 border border-sky-100 flex items-center justify-center group-hover:bg-sky-100 transition-colors">
+                    <Wrench size={20} />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="font-extrabold text-sm text-gray-900 group-hover:text-emerald-900">
+                      ფასის და საბანკო ანგარიშის გასწორება
+                    </h4>
+                    <p className="text-xs text-gray-500 leading-relaxed">
+                      არსებული მომწოდებლების ფასის და საბანკო ანგარიშის განახლება ერთი ან რამდენიმე Excel ფაილიდან „კოდი“ სვეტით.
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* MODE 2: BANK ACCOUNT & PRICE FIX WIZARD */}
+          {mode === 'fix_price_bank' && (
+            <VendorPriceBankFixFlow
+              currentUser={currentUser}
+              onBackToMenu={() => setMode('choose')}
+              onClose={onClose}
+              onBusyChange={setIsFixBusy}
+            />
+          )}
+
+          {/* MODE 1: REGULAR VENDOR IMPORT WIZARD */}
+          {mode === 'import' && (
+          <>
           {errorMsg && (
             <div className="flex items-start gap-2.5 bg-red-50 border border-red-200 text-red-800 rounded-xl p-3.5 text-xs animate-in slide-in-from-top-2 duration-200 mb-3">
               <AlertCircle size={15} className="shrink-0 mt-0.5" />
@@ -1015,7 +1032,18 @@ export default function VendorImportModal({
                 </div>
               </div>
 
-              <div className="flex items-center justify-end select-none font-sans flex-shrink-0 pt-2 border-t border-gray-100">
+              <div className="flex items-center justify-between select-none font-sans flex-shrink-0 pt-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('choose');
+                    setErrorMsg(null);
+                  }}
+                  className="px-4 py-2 border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-bold rounded-xl cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <ArrowLeft size={14} />
+                  უკან
+                </button>
                 <button 
                   onClick={startPreFlightScan}
                   disabled={!file}
@@ -1386,9 +1414,13 @@ export default function VendorImportModal({
               </div>
             </div>
           )}
+          </>
+          )}
 
         </div>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 }

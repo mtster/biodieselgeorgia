@@ -138,7 +138,10 @@ export default function VendorsList({
     price_per_liter: {
       header: t('Rate (₾)'),
       key: 'price_per_liter',
-      render: (vendor) => `₾ ${vendor.price_per_liter.toFixed(2)}`
+      render: (vendor) => {
+        const price = Number(vendor.price_per_liter || 0);
+        return price > 0 ? `₾ ${price.toFixed(2)}` : '-';
+      }
     },
     working_hours: {
       header: t('Working Hours'),

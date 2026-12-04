@@ -923,6 +923,9 @@ function buildResolvedSummary(row: ChangeHistory, maps: LiveLabelMaps): string {
 
   if (action === 'import') {
     const vCount = meta.count || 0;
+    if (meta.mode === 'price_bank_fix') {
+      return `ფასის და საბანკო ანგარიშის გასწორება (${vCount} მომწოდებელი)`;
+    }
     const cCount = meta.contacts_count || 0;
     return cCount > 0
       ? `მომწოდებლების იმპორტი (${vCount} მომწოდებელი, ${cCount} კონტაქტი)`
