@@ -33,6 +33,10 @@ interface UseAppDataMutationsParams {
   setCommunications: React.Dispatch<React.SetStateAction<Communication[]>>;
   trucks: Truck[];
   setTrucks: React.Dispatch<React.SetStateAction<Truck[]>>;
+  setWarehouses: React.Dispatch<React.SetStateAction<Warehouse[]>>;
+  setCities: React.Dispatch<React.SetStateAction<City[]>>;
+  setDistricts: React.Dispatch<React.SetStateAction<District[]>>;
+  setDirections: React.Dispatch<React.SetStateAction<Direction[]>>;
   refreshTable: (table?: string) => Promise<void>;
   refreshAllData: () => Promise<void>;
   setErrorModal: React.Dispatch<React.SetStateAction<{ isOpen: boolean; title: string; errorMsg: string }>>;
@@ -51,6 +55,10 @@ export function useAppDataMutations({
   setCommunications,
   trucks,
   setTrucks,
+  setWarehouses,
+  setCities,
+  setDistricts,
+  setDirections,
   refreshTable,
   refreshAllData,
   setErrorModal
@@ -271,38 +279,76 @@ export function useAppDataMutations({
     }
   };
 
-  // Lookups updates
-  const handleSaveCity = async (c: City) => {
-    await saveCity(c, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('cities');
+  // Lookups updates (update local state directly — avoids redundant full-table refetches)
+  const sortByName = <T extends { name: string }>(arr: T[]) =>
+    [...arr].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+  const sortByPlate = (arr: Truck[]) =>
+    [...arr].sort((a, b) => (a.plate_number || '').localeCompare(b.plate_number || ''));
+
+  const handleSaveCity = async (c: City): Promise<City> => {
+    const saved = await saveCity(c, currentUser?.name || 'System', currentUser?.id);
+    setCities(prev => {
+      const exists = prev.some(item => item.id === saved.id);
+      const next = exists ? prev.map(item => item.id === saved.id ? saved : item) : [...prev, saved];
+      return sortByName(next.filter(item => !item.is_deleted));
+    });
+    return saved;
   };
   const handleDeleteCity = async (id: string, name: string) => {
     await deleteCity(id, name, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('cities');
+    setCities(prev => prev.filter(item => item.id !== id));
   };
 
-  const handleSaveDistrict = async (d: District) => {
-    await saveDistrict(d, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('districts');
+  const handleSaveDistrict = async (d: District): Promise<District> => {
+    const saved = await saveDistrict(d, currentUser?.name || 'System', currentUser?.id);
+    setDistricts(prev => {
+      const exists = prev.some(item => item.id === saved.id);
+      const next = exists ? prev.map(item => item.id === saved.id ? saved : item) : [...prev, saved];
+      return sortByName(next);
+    });
+    return saved;
   };
   const handleDeleteDistrict = async (id: string, name: string) => {
     await deleteDistrict(id, name, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('districts');
+    setDistricts(prev => prev.map(item => item.id === id ? { ...item, is_deleted: true } : item));
   };
 
   const handleSaveDirection = async (d: Direction) => {
-    await saveDirection(d, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('directions');
+    const saved = await saveDirection(d, currentUser?.name || 'System', currentUser?.id);
+    setDirections(prev => {
+      const exists = prev.some(item => item.id === saved.id);
+      const next = exists ? prev.map(item => item.id === saved.id ? saved : item) : [...prev, saved];
+      return sortByName(next.filter(item => !item.is_deleted));
+    });
   };
   const handleDeleteDirection = async (id: string, name: string) => {
     await deleteDirection(id, name, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('directions');
+    setDirections(prev => prev.filter(item => item.id !== id));
   };
 
-  const handleSaveTruck = async (truck: Truck) => {
+  const handleSaveTruck = async (truck: Truck & { original_plate_number?: string }) => {
     try {
-      await saveTruck(truck, currentUser?.name || 'System', currentUser?.id);
-      await refreshTable('vehicles');
+      const saved = await saveTruck(truck, currentUser?.name || 'System', currentUser?.id);
+      const origPlate = (truck.original_plate_number || '').trim().toUpperCase();
+      setTrucks(prev => {
+        const exists = prev.some(
+          item =>
+            (saved.id && item.id === saved.id) ||
+            (origPlate && item.plate_number.toUpperCase() === origPlate) ||
+            item.plate_number.toUpperCase() === saved.plate_number.toUpperCase()
+        );
+        const next = exists
+          ? prev.map(item =>
+              (saved.id && item.id === saved.id) ||
+              (origPlate && item.plate_number.toUpperCase() === origPlate) ||
+              item.plate_number.toUpperCase() === saved.plate_number.toUpperCase()
+                ? saved
+                : item
+            )
+          : [...prev, saved];
+        return sortByPlate(next.filter(item => !item.is_deleted));
+      });
     } catch (err: any) {
       console.error('handleSaveTruck error:', err);
       setErrorModal({
@@ -315,7 +361,8 @@ export function useAppDataMutations({
   };
   const handleDeleteTruck = async (plate: string) => {
     await deleteTruck(plate, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('vehicles');
+    const cleanPlate = (plate || '').trim().toUpperCase();
+    setTrucks(prev => prev.filter(item => item.plate_number.toUpperCase() !== cleanPlate));
   };
 
   const handleAddCityDirect = async (name: string) => {
@@ -343,18 +390,21 @@ export function useAppDataMutations({
       name,
       created_by: currentUser?.id
     };
-    await saveWarehouse(newWh, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('warehouses');
+    await handleSaveWarehouse(newWh);
   };
 
   const handleSaveWarehouse = async (wh: Warehouse) => {
-    await saveWarehouse(wh, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('warehouses');
+    const saved = await saveWarehouse(wh, currentUser?.name || 'System', currentUser?.id);
+    setWarehouses(prev => {
+      const exists = prev.some(item => item.id === saved.id);
+      const next = exists ? prev.map(item => item.id === saved.id ? saved : item) : [...prev, saved];
+      return sortByName(next.filter(item => !item.is_deleted));
+    });
   };
 
   const handleDeleteWarehouse = async (id: string, name: string) => {
     await deleteWarehouse(id, name, currentUser?.name || 'System', currentUser?.id);
-    await refreshTable('warehouses');
+    setWarehouses(prev => prev.filter(item => item.id !== id));
   };
 
   const handleRevertChange = async (log: ChangeHistory): Promise<boolean> => {

@@ -588,12 +588,19 @@ export function notifyDbChange(
   table: string,
   action: 'CREATE' | 'UPDATE' | 'DELETE' = 'UPDATE',
   recordId?: string,
-  options?: { skipLocalKeys?: string[]; affectsActiveOrderCount?: boolean }
+  options?: {
+    skipLocalKeys?: string[];
+    affectsActiveOrderCount?: boolean;
+    skipLocalListeners?: boolean;
+    skipCacheClear?: boolean;
+  }
 ) {
   markLocalRecordUpdate(table, recordId);
 
-  // Clear in-memory query cache only for the target table
-  appCache.clear(table);
+  // Clear in-memory query cache only for the target table unless already updated in-place
+  if (!options?.skipCacheClear) {
+    appCache.clear(table);
+  }
   if (table !== 'change_history') {
     appCache.clear('audit_label_');
   }
@@ -608,18 +615,20 @@ export function notifyDbChange(
     }
   }
 
-  const meta: RealtimeChangeMeta | undefined =
-    options?.affectsActiveOrderCount !== undefined
-      ? { affectsActiveOrderCount: options.affectsActiveOrderCount }
-      : undefined;
+  if (!options?.skipLocalListeners) {
+    const meta: RealtimeChangeMeta | undefined =
+      options?.affectsActiveOrderCount !== undefined
+        ? { affectsActiveOrderCount: options.affectsActiveOrderCount }
+        : undefined;
 
-  changeListeners.forEach((listener) => {
-    try {
-      listener(table, action, recordId, meta);
-    } catch (e) {
-      console.warn('Local notify listener error:', e);
-    }
-  });
+    changeListeners.forEach((listener) => {
+      try {
+        listener(table, action, recordId, meta);
+      } catch (e) {
+        console.warn('Local notify listener error:', e);
+      }
+    });
+  }
 
   if (realtimeChannel && isSupabaseConfigured) {
     try {

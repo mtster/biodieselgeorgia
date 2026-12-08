@@ -37,6 +37,7 @@ export default function VehicleFormModal({
   const [passwordError, setPasswordError] = useState('');
   const [plateError, setPlateError] = useState('');
   const [tModel, setTModel] = useState('');
+  const [modelError, setModelError] = useState('');
   const [tDriver, setTDriver] = useState('');
   const [tCompanion, setTCompanion] = useState('');
   const [tCity, setTCity] = useState('');
@@ -56,6 +57,7 @@ export default function VehicleFormModal({
       setPasswordError('');
       setPlateError('');
       setTModel(selectedTruck ? selectedTruck.model : '');
+      setModelError('');
       setTDriver(selectedTruck ? selectedTruck.driver_id || '' : '');
       setTCompanion(selectedTruck ? selectedTruck.companion_id || '' : '');
       setTCity(selectedTruck ? selectedTruck.city || '' : '');
@@ -94,30 +96,63 @@ export default function VehicleFormModal({
 
   const handleSave = async () => {
     const cleanPlate = tPlate.trim().toUpperCase();
-    if (!cleanPlate || !tModel.trim()) {
-      alert(t('Please enter license plate and model name.'));
+    const cleanModel = tModel.trim();
+    const cleanPassword = tPassword.trim();
+
+    let nextPlateErr = '';
+    let nextModelErr = '';
+    let nextPasswordErr = '';
+
+    if (!cleanPlate) {
+      nextPlateErr = 'სახელმწიფო ნომერი სავალდებულოა.';
+    } else {
+      // Check if plate is already in use by an active vehicle
+      const activeDuplicate = trucks.find(
+        tr => tr.plate_number.toUpperCase() === cleanPlate &&
+              (!selectedTruck || tr.id !== selectedTruck.id) &&
+              !tr.is_deleted
+      );
+      if (activeDuplicate) {
+        nextPlateErr = t('Vehicle with this license plate already exists') || 'ავტომობილი ამ სახელმწიფო ნომრით უკვე არსებობს.';
+      }
+    }
+
+    if (!cleanModel) {
+      nextModelErr = 'ბრენდი / მოდელი სავალდებულოა.';
+    }
+
+    if (!selectedTruck && !cleanPassword) {
+      nextPasswordErr = 'პაროლი სავალდებულოა.';
+    } else if (cleanPassword && cleanPassword.length < 6) {
+      nextPasswordErr = 'პაროლი უნდა შედგებოდეს მინიმუმ 6 სიმბოლოსგან.';
+    }
+
+    setPlateError(nextPlateErr);
+    setModelError(nextModelErr);
+    setPasswordError(nextPasswordErr);
+
+    if (nextPlateErr || nextModelErr || nextPasswordErr) {
       return;
     }
 
-    if (!selectedTruck && !tPassword.trim()) {
-      setPasswordError(t('Password is required (min. 6 symbols)'));
-      return;
-    }
+    // If editing an existing vehicle and nothing changed, close without making any requests
+    if (selectedTruck) {
+      const origPlate = (selectedTruck.plate_number || '').trim().toUpperCase();
+      const origModel = (selectedTruck.model || '').trim();
+      const unchanged =
+        cleanPlate === origPlate &&
+        cleanModel === origModel &&
+        !cleanPassword &&
+        (tDriver || null) === (selectedTruck.driver_id || null) &&
+        (tCompanion || null) === (selectedTruck.companion_id || null) &&
+        (tCity || null) === (selectedTruck.city || null) &&
+        (tWarehouseId || null) === (selectedTruck.warehouse_id || null) &&
+        (tDirectionId || null) === (selectedTruck.direction_id || null);
 
-    if (tPassword.trim() && tPassword.trim().length < 6) {
-      setPasswordError(t('Password must be at least 6 characters'));
-      return;
-    }
-
-    // 1. Check if plate is already in use by an active vehicle
-    const activeDuplicate = trucks.find(
-      tr => tr.plate_number.toUpperCase() === cleanPlate &&
-            (!selectedTruck || tr.id !== selectedTruck.id) &&
-            !tr.is_deleted
-    );
-    if (activeDuplicate) {
-      setPlateError(t('Vehicle with this license plate already exists') || 'ავტომობილი ამ სახელმწიფო ნომრით უკვე არსებობს.');
-      return;
+      if (unchanged) {
+        onClose();
+        return;
+      }
     }
 
     // 2. Check if this plate belongs to a previously soft-deleted vehicle
@@ -264,8 +299,12 @@ export default function VehicleFormModal({
             label={`${t("Vehicle Brand / Model")} *`}
             type="text"
             value={tModel}
-            onChange={(e) => setTModel(e.target.value)}
+            onChange={(e) => {
+              setTModel(e.target.value);
+              if (modelError) setModelError('');
+            }}
             placeholder={t("e.g. Mercedes Sprinter")}
+            error={modelError}
           />
 
           <FormSelect

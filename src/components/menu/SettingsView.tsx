@@ -19,9 +19,9 @@ interface SettingsProps {
   onDeleteUser: (id: string, name: string) => void;
   cities: City[];
   districts: District[];
-  onSaveCity: (c: City) => void;
+  onSaveCity: (c: City) => Promise<City | void> | void;
   onDeleteCity: (id: string, name: string) => void;
-  onSaveDistrict: (d: District) => void;
+  onSaveDistrict: (d: District) => Promise<District | void> | void;
   onDeleteDistrict: (id: string, name: string) => void;
   trucks: TruckType[];
   onSaveTruck: (t: TruckType) => void;

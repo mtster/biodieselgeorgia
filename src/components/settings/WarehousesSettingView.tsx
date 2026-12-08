@@ -40,6 +40,7 @@ export default function WarehousesSettingView({
   const [selectedWarehouse, setSelectedWarehouse] = useState<Warehouse | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [nameInput, setNameInput] = useState('');
+  const [nameError, setNameError] = useState('');
 
   // Confirmation modal state
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
@@ -48,19 +49,28 @@ export default function WarehousesSettingView({
   const handleOpenWarehouse = (warehouse: Warehouse | null) => {
     setSelectedWarehouse(warehouse);
     setNameInput(warehouse ? warehouse.name : '');
+    setNameError('');
     setShowConfirmDelete(false);
     setIsModalOpen(true);
   };
 
   const handleSave = () => {
-    if (!nameInput.trim()) {
-      alert('Please enter a warehouse name.');
+    const trimmedName = nameInput.trim();
+    if (!trimmedName) {
+      setNameError('საწყობის სახელი სავალდებულოა.');
+      return;
+    }
+
+    setNameError('');
+    if (selectedWarehouse && trimmedName === (selectedWarehouse.name || '').trim()) {
+      setIsModalOpen(false);
+      setSelectedWarehouse(null);
       return;
     }
 
     onSaveWarehouse({
       id: selectedWarehouse ? selectedWarehouse.id : '',
-      name: nameInput.trim()
+      name: trimmedName
     });
 
     setIsModalOpen(false);
@@ -156,8 +166,12 @@ export default function WarehousesSettingView({
             label={`${t("Warehouse / Storage Facility Name")} *`}
             type="text"
             value={nameInput}
-            onChange={(e) => setNameInput(e.target.value)}
+            onChange={(e) => {
+              setNameInput(e.target.value);
+              if (nameError) setNameError('');
+            }}
             placeholder={t("e.g. Tbilisi Central Depot")}
+            error={nameError}
           />
         </div>
       </FormModal>

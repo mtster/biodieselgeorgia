@@ -7,7 +7,7 @@ import {
 import { saveUser } from '../../services/userService';
 import { saveSupplierAccount } from '../../services/supplierAccountService';
 import { getVendorContacts, generateUuid, sortVendorContacts, computeNextFreeCompanyCode, checkCompanyCodeDuplicate, SaveVendorOptions } from '../../services/vendorService';
-import { resolveCityCodePrefix } from '../../services/lookupService';
+import { resolveEffectiveCityCodePrefix } from '../../services/lookupService';
 import { saveCommunication, SaveCommunicationOptions } from '../../services/communicationService';
 import { patchVendorCommunicationInQueryCaches } from '../../lib/realtime';
 
@@ -158,25 +158,25 @@ export default function VendorForm({
 
   const requestNextCodeForCity = async (cityValue: string, options?: { force?: boolean }) => {
     if (!cityValue) return;
-    const prefix = resolveCityCodePrefix(cityValue, cities);
-    const currentCode = (currentCodeRef.current || '').trim();
-
-    if (!options?.force && currentCode) {
-      const lowerCode = currentCode.toLowerCase();
-      const matchesTargetFormat = prefix
-        ? lowerCode.startsWith(prefix) && /^\d+$/.test(lowerCode.slice(prefix.length))
-        : /^\d+$/.test(lowerCode);
-
-      // Keep the code if it already matches the newly selected city's prefix+number format
-      // (preserves user-entered codes for that city and avoids redundant RPC calls for identical prefixes).
-      if (matchesTargetFormat) {
-        return;
-      }
-    }
-
     const reqId = ++codeRequestSeqRef.current;
     setIsFetchingNextCode(true);
     try {
+      const prefix = await resolveEffectiveCityCodePrefix(cityValue, cities, existingVendors);
+      if (reqId !== codeRequestSeqRef.current) return;
+
+      const currentCode = (currentCodeRef.current || '').trim();
+      if (!options?.force && currentCode) {
+        const lowerCode = currentCode.toLowerCase();
+        const matchesTargetFormat = prefix
+          ? lowerCode.startsWith(prefix) && /^\d+$/.test(lowerCode.slice(prefix.length))
+          : /^\d+$/.test(lowerCode);
+
+        // Keep the code if it already matches the newly selected city's prefix+number format
+        if (matchesTargetFormat) {
+          return;
+        }
+      }
+
       const nextCode = await computeNextFreeCompanyCode(prefix, editingVendor.id, existingVendors);
       if (reqId !== codeRequestSeqRef.current || !nextCode) return;
       lastAutoFilledCodeRef.current = nextCode;
@@ -414,8 +414,8 @@ export default function VendorForm({
 
       // ONLY when all other mandatory fields are completely filled in:
       // If company_code is missing, compute next free code for the selected city's prefix
-      const cityCodePrefix = resolveCityCodePrefix(editingVendor.city, cities);
       if (!codeInput) {
+        const cityCodePrefix = await resolveEffectiveCityCodePrefix(editingVendor.city, cities, existingVendors);
         const nextCode = await computeNextFreeCompanyCode(cityCodePrefix, editingVendor.id, existingVendors);
         setSuggestedCompanyCode(nextCode || null);
         setFieldErrors({
@@ -428,6 +428,7 @@ export default function VendorForm({
       if (changeFlags.companyCodeChanged) {
         const isDuplicate = await checkCompanyCodeDuplicate(codeInput, editingVendor.id, existingVendors);
         if (isDuplicate) {
+          const cityCodePrefix = await resolveEffectiveCityCodePrefix(editingVendor.city, cities, existingVendors);
           const nextCode = await computeNextFreeCompanyCode(cityCodePrefix, editingVendor.id, existingVendors);
           setSuggestedCompanyCode(nextCode || null);
           setFieldErrors({

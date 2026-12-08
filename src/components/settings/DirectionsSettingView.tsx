@@ -38,6 +38,7 @@ export default function DirectionsSettingView({
   const [selectedDirection, setSelectedDirection] = useState<Direction | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [directionNameInput, setDirectionNameInput] = useState('');
+  const [directionNameError, setDirectionNameError] = useState('');
   
   // Custom Confirmation Dialog Overlay State
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
@@ -48,15 +49,26 @@ export default function DirectionsSettingView({
   const handleOpenDirection = (dir: Direction | null) => {
     setSelectedDirection(dir);
     setDirectionNameInput(dir ? dir.name : '');
+    setDirectionNameError('');
     setShowConfirmDelete(false);
     setIsModalOpen(true);
   };
 
   const handleSave = () => {
-    if (!directionNameInput.trim()) return;
+    const trimmedName = directionNameInput.trim();
+    if (!trimmedName) {
+      setDirectionNameError('მიმართულება სავალდებულოა.');
+      return;
+    }
+    setDirectionNameError('');
+    if (selectedDirection && trimmedName === (selectedDirection.name || '').trim()) {
+      setIsModalOpen(false);
+      setSelectedDirection(null);
+      return;
+    }
     onSaveDirection({
       id: selectedDirection ? selectedDirection.id : '',
-      name: directionNameInput.trim()
+      name: trimmedName
     });
     setIsModalOpen(false);
     setSelectedDirection(null);
@@ -148,8 +160,12 @@ export default function DirectionsSettingView({
             label={`${t("Direction")} *`}
             type="text"
             value={directionNameInput}
-            onChange={(e) => setDirectionNameInput(e.target.value)}
+            onChange={(e) => {
+              setDirectionNameInput(e.target.value);
+              if (directionNameError) setDirectionNameError('');
+            }}
             placeholder={t("e.g. East Route")}
+            error={directionNameError}
           />
         </div>
       </FormModal>
