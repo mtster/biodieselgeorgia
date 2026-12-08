@@ -21,6 +21,12 @@ const isRawId = (val: string) => {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 };
 
+export function isUnprefixedDefaultCity(cityName?: string | null): boolean {
+  if (!cityName) return false;
+  const normalized = cityName.trim().toLowerCase();
+  return normalized === 'თბილისი' || normalized === 'tbilisi';
+}
+
 export function cleanCityCodePrefix(prefix?: string | null): string {
   if (!prefix) return '';
   return prefix.trim().toLowerCase().replace(/[\s-]+/g, '');
@@ -35,6 +41,7 @@ export function resolveCityCodePrefix(cityIdOrName?: string, citiesList?: City[]
   if (!cityIdOrName || !cityIdOrName.trim()) return '';
   const val = cityIdOrName.trim();
   const valLower = val.toLowerCase();
+  if (isUnprefixedDefaultCity(val)) return '';
   let list = citiesList;
   if (!list || list.length === 0) {
     list = appCache.get<City[]>('cities_cache') || getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES);
@@ -47,6 +54,7 @@ export function resolveCityCodePrefix(cityIdOrName?: string, citiesList?: City[]
         String(c.id).toLowerCase() === valLower ||
         (c.name || '').trim().toLowerCase() === valLower)
   );
+  if (isUnprefixedDefaultCity(matched?.name)) return '';
   return normalizeCityCodePrefix(matched?.code_prefix);
 }
 
@@ -116,6 +124,10 @@ export async function resolveEffectiveCityCodePrefix(
         String(c.id).toLowerCase() === valLower ||
         (c.name || '').trim().toLowerCase() === valLower)
   );
+
+  if (isUnprefixedDefaultCity(val) || isUnprefixedDefaultCity(matched?.name)) {
+    return '';
+  }
 
   const cacheKey = `cities_inferred_prefix_${(matched?.id || valLower).toLowerCase()}`;
   const cachedInferred = appCache.get<string>(cacheKey);
@@ -646,7 +658,7 @@ export async function saveCity(
 ): Promise<City> {
   const isNew = !city.id;
   const createdBy = cleanUserUuid(isNew ? (currentUserId || city.created_by) : (city.created_by || currentUserId));
-  const cleanPrefix = cleanCityCodePrefix(city.code_prefix);
+  const cleanPrefix = isUnprefixedDefaultCity(city.name) ? '' : cleanCityCodePrefix(city.code_prefix);
   const finalCity: City = {
     ...city,
     id: isNew ? 'city-' + Math.random().toString(36).substring(2, 9) : city.id,

@@ -13,6 +13,7 @@ import { User } from '../../types';
 
 import { checkCityDeletion, checkDistrictDeletion } from '../../utils/deletionValidation';
 import {
+  isUnprefixedDefaultCity,
   cleanCityCodePrefix,
   normalizeCityCodePrefix,
   resolveEffectiveCityCodePrefix,
@@ -82,12 +83,13 @@ export default function CitiesSettingView({
   const [isRewritingPrefix, setIsRewritingPrefix] = useState(false);
 
   const activeCities = cities.filter(c => !c.is_deleted);
+  const isTbilisiCity = isUnprefixedDefaultCity(cityNameInput) || isUnprefixedDefaultCity(selectedCity?.name);
 
   const handleOpenCity = (city: City | null) => {
     setSelectedCity(city);
     setCityNameInput(city ? city.name : '');
     setCityNameError('');
-    setCityPrefixInput(cleanCityCodePrefix(city?.code_prefix));
+    setCityPrefixInput(isUnprefixedDefaultCity(city?.name) ? '' : cleanCityCodePrefix(city?.code_prefix));
     setNewDistrictName('');
     setPendingDistricts([]);
     setIsAddingDistrict(false);
@@ -144,12 +146,13 @@ export default function CitiesSettingView({
       return;
     }
     setCityNameError('');
-    const cleanPrefix = cleanCityCodePrefix(cityPrefixInput);
+    const isUnprefixedTarget = isUnprefixedDefaultCity(trimmedName) || isUnprefixedDefaultCity(selectedCity?.name);
+    const cleanPrefix = isUnprefixedTarget ? '' : cleanCityCodePrefix(cityPrefixInput);
 
     // If editing an existing city and nothing changed, close without sending any requests
     if (selectedCity) {
       const prevName = (selectedCity.name || '').trim();
-      const prevExplicitPrefix = cleanCityCodePrefix(selectedCity.code_prefix);
+      const prevExplicitPrefix = isUnprefixedTarget ? '' : cleanCityCodePrefix(selectedCity.code_prefix);
       if (trimmedName === prevName && cleanPrefix === prevExplicitPrefix) {
         setIsModalOpen(false);
         setSelectedCity(null);
@@ -162,7 +165,11 @@ export default function CitiesSettingView({
     setIsSavingCity(true);
     try {
       const prevExplicitPrefix = selectedCity ? cleanCityCodePrefix(selectedCity.code_prefix) : '';
-      const prefixChanged = !selectedCity ? Boolean(cleanPrefix) : cleanPrefix !== prevExplicitPrefix;
+      const prefixChanged = isUnprefixedTarget
+        ? false
+        : !selectedCity
+          ? Boolean(cleanPrefix)
+          : cleanPrefix !== prevExplicitPrefix;
 
       if (prefixChanged) {
         // 1. Prevent assigning a prefix already configured on another active city
@@ -356,7 +363,7 @@ export default function CitiesSettingView({
                   <div className="w-9 h-9 rounded-xl bg-slate-50 text-emerald-800 flex items-center justify-center group-hover:bg-emerald-50 transition-colors">
                     <MapPin size={18} />
                   </div>
-                  {normalizeCityCodePrefix(city.code_prefix) && (
+                  {!isUnprefixedDefaultCity(city.name) && normalizeCityCodePrefix(city.code_prefix) && (
                     <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200/70 text-[11px] font-mono font-bold text-emerald-800">
                       {normalizeCityCodePrefix(city.code_prefix)}#
                     </span>
@@ -422,37 +429,39 @@ export default function CitiesSettingView({
             error={cityNameError}
           />
 
-          {/* City Company Code Prefix Form field */}
-          <div className="space-y-1.5">
-            <FormInput
-              label="კოდის პრეფიქსი"
-              type="text"
-              fontClass="font-mono"
-              value={cityPrefixInput}
-              onChange={(e) => setCityPrefixInput(cleanCityCodePrefix(e.target.value))}
-              placeholder="მაგ: b"
-            />
-            <p className="text-[11px] text-gray-500 px-1 font-sans">
-              {normalizeCityCodePrefix(cityPrefixInput)
-                ? (
-                  <>
-                    კოდის ფორმატი:{' '}
-                    <span className="font-mono font-bold text-emerald-700">
-                      {normalizeCityCodePrefix(cityPrefixInput)}1, {normalizeCityCodePrefix(cityPrefixInput)}2, {normalizeCityCodePrefix(cityPrefixInput)}3...
-                    </span>
-                  </>
-                )
-                : (
-                  <>
-                    კოდის ფორმატი:{' '}
-                    <span className="font-mono font-bold text-gray-700">
-                      1, 2, 3...
-                    </span>{' '}
-                    (პრეფიქსის გარეშე)
-                  </>
-                )}
-            </p>
-          </div>
+          {/* City Company Code Prefix Form field (disabled and hidden for თბილისი) */}
+          {!isTbilisiCity && (
+            <div className="space-y-1.5">
+              <FormInput
+                label="კოდის პრეფიქსი"
+                type="text"
+                fontClass="font-mono"
+                value={cityPrefixInput}
+                onChange={(e) => setCityPrefixInput(cleanCityCodePrefix(e.target.value))}
+                placeholder="მაგ: b"
+              />
+              <p className="text-[11px] text-gray-500 px-1 font-sans">
+                {normalizeCityCodePrefix(cityPrefixInput)
+                  ? (
+                    <>
+                      კოდის ფორმატი:{' '}
+                      <span className="font-mono font-bold text-emerald-700">
+                        {normalizeCityCodePrefix(cityPrefixInput)}1, {normalizeCityCodePrefix(cityPrefixInput)}2, {normalizeCityCodePrefix(cityPrefixInput)}3...
+                      </span>
+                    </>
+                  )
+                  : (
+                    <>
+                      კოდის ფორმატი:{' '}
+                      <span className="font-mono font-bold text-gray-700">
+                        1, 2, 3...
+                      </span>{' '}
+                      (პრეფიქსის გარეშე)
+                    </>
+                  )}
+              </p>
+            </div>
+          )}
 
           {/* Districts inline sub-management (unified for both existing and new cities) */}
           <div className="border border-slate-100 rounded-xl p-4 bg-slate-50/50 space-y-3">
