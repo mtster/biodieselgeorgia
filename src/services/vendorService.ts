@@ -960,91 +960,77 @@ export async function getVendors(limit = 250): Promise<Vendor[]> {
 }
 
 /**
- * Computes the next free numeric company_code that is not in use by any active vendor.
- * Finds the lowest missing positive integer starting from 1 (continuous 1..1500 sequence, ignoring outliers like 10001).
+ * Computes the next free company_code for a given city prefix (e.g. "" -> "1", "b-" -> "b-17").
+ * Finds the lowest available positive integer starting from 1 among active vendors (is_deleted = false).
+ * Codes held only by soft-deleted vendors (is_deleted = true) are treated as available and are
+ * automatically archived on insert by archiveDeletedCompanyCode.
  */
-export async function computeNextFreeCompanyCode(excludeVendorId?: string, cachedVendors?: Vendor[]): Promise<string> {
-  let existingCodes: string[] = [];
+export async function computeNextFreeCompanyCode(
+  prefix = '',
+  excludeVendorId?: string,
+  cachedVendors?: Vendor[]
+): Promise<string> {
+  const cleanPrefix = (prefix || '').trim().toLowerCase().replace(/\s+/g, '');
 
-  // 1. Check provided in-memory list (0 ms, 0 network payload)
-  if (cachedVendors && cachedVendors.length > 0) {
-    existingCodes = cachedVendors
-      .filter(v => !v.is_deleted && v.id !== excludeVendorId)
-      .map(v => (v.company_code || '').toString().trim())
-      .filter(Boolean);
-  }
-
-  // 2. Check appCache in-memory vendors
-  if (existingCodes.length === 0) {
-    const memVendors = appCache.get<Vendor[]>('vendors_list');
-    if (memVendors && memVendors.length > 0) {
-      existingCodes = memVendors
-        .filter(v => !v.is_deleted && v.id !== excludeVendorId)
-        .map(v => (v.company_code || '').toString().trim())
-        .filter(Boolean);
-    }
-  }
-
-  // 3. Check local storage cache
-  if (existingCodes.length === 0) {
-    const localVendors = getLocal<Vendor[]>(KEY_VENDORS, []);
-    if (localVendors && localVendors.length > 0) {
-      existingCodes = localVendors
-        .filter(v => !v.is_deleted && v.id !== excludeVendorId)
-        .map(v => (v.company_code || '').toString().trim())
-        .filter(Boolean);
-    }
-  }
-
-  // 4. Fallback to Supabase if local state is completely empty: select ONLY company_code column
-  if (existingCodes.length === 0 && isSupabaseConfigured && supabase) {
+  // Primary path: single lightweight Postgres RPC (~50 bytes, index-only scan, no 1000-row cap)
+  if (isSupabaseConfigured && supabase) {
     try {
-      let q = supabase
-        .from('vendors')
-        .select('company_code')
-        .eq('is_deleted', false);
-      if (excludeVendorId) {
-        q = q.neq('id', excludeVendorId);
+      const { data, error } = await supabase.rpc('get_next_free_company_code', {
+        p_prefix: cleanPrefix,
+        p_exclude_vendor_id: excludeVendorId || null
+      });
+      if (!error && typeof data === 'string' && data.trim()) {
+        return data.trim();
       }
-      const { data } = await q;
-      if (data) {
-        existingCodes = data
-          .map(v => (v.company_code || '').toString().trim())
-          .filter(Boolean);
+      if (error) {
+        console.warn('get_next_free_company_code RPC error:', error.message || error);
       }
     } catch (e) {
-      console.warn('Failed to fetch existing codes for next code calculation:', e);
+      console.warn('get_next_free_company_code RPC exception:', e);
     }
+    return '';
   }
 
-  // Extract all pure positive integer numbers into a Set
+  // Offline / localStorage-only mode (when Supabase is not configured)
+  const localPool =
+    (cachedVendors && cachedVendors.length > 0)
+      ? cachedVendors
+      : (appCache.get<Vendor[]>('vendors_list') || getLocal<Vendor[]>(KEY_VENDORS, []));
+
   const numSet = new Set<number>();
-  for (const c of existingCodes) {
-    const match = c.match(/^(\d+)$/);
-    if (match) {
-      const parsed = parseInt(match[1], 10);
-      if (parsed > 0) {
-        numSet.add(parsed);
+  for (const v of localPool) {
+    if (v.is_deleted || (excludeVendorId && v.id === excludeVendorId)) continue;
+    const raw = (v.company_code || '').toString().trim().toLowerCase();
+    if (!raw) continue;
+
+    if (!cleanPrefix) {
+      if (/^\d{1,12}$/.test(raw)) {
+        const parsed = parseInt(raw, 10);
+        if (parsed > 0) numSet.add(parsed);
+      }
+    } else if (raw.startsWith(cleanPrefix)) {
+      const suffix = raw.slice(cleanPrefix.length);
+      if (/^\d{1,12}$/.test(suffix)) {
+        const parsed = parseInt(suffix, 10);
+        if (parsed > 0) numSet.add(parsed);
       }
     }
   }
 
-  // Find the lowest available positive integer starting from 1 (MEX algorithm)
-  // e.g. for continuous sequence 1..1500, candidate will reach 1501 and return 1501 even if 10001 exists
   let candidate = 1;
   while (numSet.has(candidate)) {
     candidate++;
   }
-
-  return String(candidate);
+  return `${cleanPrefix}${candidate}`;
 }
 
 /**
- * Verifies if a given company_code is already assigned to another vendor in Supabase or local storage.
+ * Verifies if a given company_code is already assigned to another active vendor in Supabase or local storage.
  * Prioritizes local in-memory checks and uses indexed exact queries instead of expensive ilike table scans.
  */
 export async function checkCompanyCodeDuplicate(code: string, currentVendorId?: string, cachedVendors?: Vendor[]): Promise<boolean> {
-  const cleanCode = (code || '').trim().toLowerCase();
+  const trimmed = (code || '').trim();
+  const cleanCode = trimmed.toLowerCase();
   if (!cleanCode) return false;
 
   // 1. Fast in-memory check (0 ms, 0 network overhead)
@@ -1053,7 +1039,7 @@ export async function checkCompanyCodeDuplicate(code: string, currentVendorId?: 
     : (appCache.get<Vendor[]>('vendors_list') || getLocal<Vendor[]>(KEY_VENDORS, []));
 
   if (candidateVendors && candidateVendors.length > 0) {
-    const match = candidateVendors.find(v => 
+    const match = candidateVendors.find(v =>
       !v.is_deleted &&
       v.id !== currentVendorId &&
       (v.company_code || '').toString().trim().toLowerCase() === cleanCode
@@ -1063,14 +1049,15 @@ export async function checkCompanyCodeDuplicate(code: string, currentVendorId?: 
     }
   }
 
-  // 2. Fast indexed query in Supabase (exact equality with limit 1, uses B-tree index)
+  // 2. Fast indexed query in Supabase (exact equality across case variants with limit 1, uses B-tree index)
   if (isSupabaseConfigured && supabase) {
     try {
+      const variants = Array.from(new Set([trimmed, trimmed.toLowerCase(), trimmed.toUpperCase()]));
       let q = supabase
         .from('vendors')
         .select('id')
         .eq('is_deleted', false)
-        .eq('company_code', (code || '').trim())
+        .in('company_code', variants)
         .limit(1);
 
       if (currentVendorId) {

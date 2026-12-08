@@ -21,6 +21,31 @@ const isRawId = (val: string) => {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 };
 
+export function normalizeCityCodePrefix(prefix?: string | null): string {
+  if (!prefix) return '';
+  const clean = prefix.trim().toLowerCase().replace(/\s+/g, '').replace(/-+$/, '');
+  return clean ? `${clean}-` : '';
+}
+
+export function resolveCityCodePrefix(cityIdOrName?: string, citiesList?: City[]): string {
+  if (!cityIdOrName || !cityIdOrName.trim()) return '';
+  const val = cityIdOrName.trim();
+  const valLower = val.toLowerCase();
+  let list = citiesList;
+  if (!list || list.length === 0) {
+    list = appCache.get<City[]>('cities_cache') || getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES);
+  }
+  const matched = list.find(
+    c =>
+      c &&
+      !c.is_deleted &&
+      (c.id === val ||
+        String(c.id).toLowerCase() === valLower ||
+        (c.name || '').trim().toLowerCase() === valLower)
+  );
+  return normalizeCityCodePrefix(matched?.code_prefix);
+}
+
 export function resolveCityName(cityIdOrName?: string, citiesList?: City[]): string {
   if (!cityIdOrName || !cityIdOrName.trim()) return '';
   const val = cityIdOrName.trim();
@@ -199,9 +224,11 @@ export async function saveCity(
 ): Promise<City> {
   const isNew = !city.id;
   const createdBy = cleanUserUuid(isNew ? (currentUserId || city.created_by) : (city.created_by || currentUserId));
-  const finalCity = {
+  const normalizedPrefix = normalizeCityCodePrefix(city.code_prefix);
+  const finalCity: City = {
     ...city,
     id: isNew ? 'city-' + Math.random().toString(36).substring(2, 9) : city.id,
+    code_prefix: normalizedPrefix || null,
     created_by: createdBy || city.created_by
   };
 
@@ -209,7 +236,7 @@ export async function saveCity(
   if (!isNew && !options?.skipAudit) {
     if (isSupabaseConfigured && supabase) {
       try {
-        const { data } = await supabase.from('cities').select('name').eq('id', finalCity.id).maybeSingle();
+        const { data } = await supabase.from('cities').select('name, code_prefix').eq('id', finalCity.id).maybeSingle();
         prevRow = data || null;
       } catch {
         prevRow = null;
@@ -222,15 +249,18 @@ export async function saveCity(
   if (isSupabaseConfigured && supabase) {
     try {
       if (isNew) {
-        await supabase.from('cities').insert([finalCity]);
+        const { error } = await supabase.from('cities').insert([finalCity]);
+        if (error) console.error('Supabase saveCity insert failed', error);
       } else {
-        await supabase.from('cities').update(finalCity).eq('id', finalCity.id);
+        const { error } = await supabase.from('cities').update(finalCity).eq('id', finalCity.id);
+        if (error) console.error('Supabase saveCity update failed', error);
       }
     } catch (e) {
       console.error('Supabase saveCity failed', e);
     }
   }
 
+  appCache.clear('cities');
   const list = getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES);
   if (isNew) {
     setLocal(KEY_CITIES, [...list, finalCity]);
@@ -246,7 +276,7 @@ export async function saveCity(
   } else {
     setLocal(KEY_CITIES, list.map(item => item.id === finalCity.id ? finalCity : item));
     if (!options?.skipAudit) {
-      const diffs = diffAuditFields(prevRow, finalCity, ['name']);
+      const diffs = diffAuditFields(prevRow, finalCity, ['name', 'code_prefix']);
       if (diffs) {
         logAuditEvent({
           entityType: 'city',
@@ -271,6 +301,7 @@ export async function deleteCity(id: string, _name: string, _loggerName: string,
     }
   }
 
+  appCache.clear('cities');
   const list = getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES);
   setLocal(KEY_CITIES, list.map(item => item.id === id ? { ...item, is_deleted: true } : item));
   logAuditEvent({

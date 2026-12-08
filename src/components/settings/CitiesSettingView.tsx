@@ -10,6 +10,7 @@ import { t } from '../../utils/lang';
 import { User } from '../../types';
 
 import { checkCityDeletion, checkDistrictDeletion } from '../../utils/deletionValidation';
+import { normalizeCityCodePrefix } from '../../services/lookupService';
 
 interface Props {
   currentUser?: User;
@@ -44,6 +45,7 @@ export default function CitiesSettingView({
   const [selectedCity, setSelectedCity] = useState<City | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [cityNameInput, setCityNameInput] = useState('');
+  const [cityPrefixInput, setCityPrefixInput] = useState('');
   
   // Inline actions inside City detailed modal
   const [newDistrictName, setNewDistrictName] = useState('');
@@ -57,6 +59,7 @@ export default function CitiesSettingView({
   const handleOpenCity = (city: City | null) => {
     setSelectedCity(city);
     setCityNameInput(city ? city.name : '');
+    setCityPrefixInput(normalizeCityCodePrefix(city?.code_prefix));
     setNewDistrictName('');
     setShowConfirmDelete(false);
     setIsModalOpen(true);
@@ -64,9 +67,12 @@ export default function CitiesSettingView({
 
   const handleSave = () => {
     if (!cityNameInput.trim()) return;
+    const normalizedPrefix = normalizeCityCodePrefix(cityPrefixInput);
     onSaveCity({
+      ...(selectedCity ? selectedCity : {}),
       id: selectedCity ? selectedCity.id : '',
-      name: cityNameInput.trim()
+      name: cityNameInput.trim(),
+      code_prefix: normalizedPrefix || null
     });
     setIsModalOpen(false);
     setSelectedCity(null);
@@ -121,8 +127,15 @@ export default function CitiesSettingView({
               className="group bg-white p-5 rounded-2xl border border-gray-100 hover:border-emerald-600 hover:shadow-md transition-all duration-200 text-left cursor-pointer flex flex-col justify-between min-h-[140px]"
             >
               <div className="space-y-2">
-                <div className="w-9 h-9 rounded-xl bg-slate-50 text-emerald-800 flex items-center justify-center group-hover:bg-emerald-50 transition-colors">
-                  <MapPin size={18} />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="w-9 h-9 rounded-xl bg-slate-50 text-emerald-800 flex items-center justify-center group-hover:bg-emerald-50 transition-colors">
+                    <MapPin size={18} />
+                  </div>
+                  {normalizeCityCodePrefix(city.code_prefix) && (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200/70 text-[11px] font-mono font-bold text-emerald-800">
+                      {normalizeCityCodePrefix(city.code_prefix)}#
+                    </span>
+                  )}
                 </div>
                 <div>
                   <h4 className="font-extrabold text-sm text-gray-800 font-sans tracking-tight leading-snug truncate">
@@ -178,6 +191,38 @@ export default function CitiesSettingView({
             onChange={(e) => setCityNameInput(e.target.value)}
             placeholder={t("e.g. Tbilisi")}
           />
+
+          {/* City Company Code Prefix Form field */}
+          <div className="space-y-1.5">
+            <FormInput
+              label="მომწოდებლის კოდის პრეფიქსი"
+              type="text"
+              fontClass="font-mono"
+              value={cityPrefixInput}
+              onChange={(e) => setCityPrefixInput(e.target.value.toLowerCase().replace(/\s+/g, ''))}
+              placeholder="მაგ: b (ცარიელი = მხოლოდ ციფრები)"
+            />
+            <p className="text-[11px] text-gray-500 px-1 font-sans">
+              {normalizeCityCodePrefix(cityPrefixInput)
+                ? (
+                  <>
+                    კოდის ფორმატი:{' '}
+                    <span className="font-mono font-bold text-emerald-700">
+                      {normalizeCityCodePrefix(cityPrefixInput)}1, {normalizeCityCodePrefix(cityPrefixInput)}2, {normalizeCityCodePrefix(cityPrefixInput)}3...
+                    </span>
+                  </>
+                )
+                : (
+                  <>
+                    კოდის ფორმატი:{' '}
+                    <span className="font-mono font-bold text-gray-700">
+                      1, 2, 3...
+                    </span>{' '}
+                    (პრეფიქსის გარეშე)
+                  </>
+                )}
+            </p>
+          </div>
 
           {/* Districts inline sub-management if City exists */}
           {selectedCity && (

@@ -148,6 +148,7 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
 
   // Lookups
   city_id: 'ქალაქი',
+  code_prefix: 'კოდის პრეფიქსი',
 
   // Legacy English field names (for pre-migration rows)
   'Document #': 'დოკუმენტის კოდი',

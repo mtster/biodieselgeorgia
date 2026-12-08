@@ -16,6 +16,12 @@ interface VendorFormFieldsProps {
   districts: District[];
   directions: Direction[];
   currentUser: User;
+  isNew?: boolean;
+  isFetchingNextCode?: boolean;
+  onAutoFillCode?: () => void;
+  suggestedCompanyCode?: string | null;
+  onApplySuggestedCode?: () => void;
+  onClearSuggestedCode?: () => void;
 }
 
 export default function VendorFormFields({
@@ -28,7 +34,13 @@ export default function VendorFormFields({
   cities,
   districts,
   directions,
-  currentUser
+  currentUser,
+  isNew = false,
+  isFetchingNextCode = false,
+  onAutoFillCode,
+  suggestedCompanyCode = null,
+  onApplySuggestedCode,
+  onClearSuggestedCode
 }: VendorFormFieldsProps) {
   return (
     <div className="space-y-5">
@@ -38,6 +50,13 @@ export default function VendorFormFields({
         fieldErrors={fieldErrors}
         setFieldErrors={setFieldErrors}
         warehouses={warehouses}
+        isNew={isNew}
+        isFetchingNextCode={isFetchingNextCode}
+        hasSelectedCity={Boolean(editingVendor.city)}
+        onAutoFillCode={onAutoFillCode}
+        suggestedCompanyCode={suggestedCompanyCode}
+        onApplySuggestedCode={onApplySuggestedCode}
+        onClearSuggestedCode={onClearSuggestedCode}
       />
 
       <VendorLocationFormFields

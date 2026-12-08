@@ -256,6 +256,7 @@ export interface Warehouse {
 export interface City {
   id: string;
   name: string;               // დასახელება
+  code_prefix?: string | null; // მომწოდებლის კოდის პრეფიქსი (მაგ: b-)
   created_by?: string;
   is_deleted?: boolean;
 }

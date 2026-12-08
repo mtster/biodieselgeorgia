@@ -7,6 +7,7 @@ import {
 import { saveUser } from '../../services/userService';
 import { saveSupplierAccount } from '../../services/supplierAccountService';
 import { getVendorContacts, generateUuid, sortVendorContacts, computeNextFreeCompanyCode, checkCompanyCodeDuplicate, SaveVendorOptions } from '../../services/vendorService';
+import { resolveCityCodePrefix } from '../../services/lookupService';
 import { saveCommunication, SaveCommunicationOptions } from '../../services/communicationService';
 import { patchVendorCommunicationInQueryCaches } from '../../lib/realtime';
 
@@ -106,6 +107,13 @@ export default function VendorForm({
     isNew || Boolean(editingVendor.contacts && editingVendor.contacts.length > 0)
   );
   const [tempCommunications, setTempCommunications] = useState<Communication[]>([]);
+  const [isFetchingNextCode, setIsFetchingNextCode] = useState(false);
+  const [suggestedCompanyCode, setSuggestedCompanyCode] = useState<string | null>(null);
+  const codeRequestSeqRef = useRef(0);
+  const lastAutoFilledCodeRef = useRef<string>('');
+  const lastHandledCityRef = useRef<string>('');
+  const currentCodeRef = useRef<string>(editingVendor.company_code || '');
+  currentCodeRef.current = editingVendor.company_code || '';
 
   const {
     initialSnapshotRef,
@@ -122,8 +130,77 @@ export default function VendorForm({
     if (!editingVendor.working_hours) {
       setEditingVendor(prev => prev ? { ...prev, working_hours: defaultHours } : null);
     }
+    codeRequestSeqRef.current += 1;
+    lastAutoFilledCodeRef.current = '';
+    lastHandledCityRef.current = isNew ? '' : (editingVendor.city || '');
+    setIsFetchingNextCode(false);
+    setSuggestedCompanyCode(null);
     updateSnapshot(editingVendor);
-  }, [editingVendor.id, editingVendor.username, updateSnapshot]);
+  }, [editingVendor.id, editingVendor.username, isNew, updateSnapshot]);
+
+  const clearCompanyCodeError = () => {
+    setFieldErrors(prev => {
+      if (!prev.company_code) return prev;
+      const next = { ...prev };
+      delete next.company_code;
+      return next;
+    });
+    setSuggestedCompanyCode(null);
+  };
+
+  const handleApplySuggestedCode = () => {
+    if (!suggestedCompanyCode) return;
+    const codeToApply = suggestedCompanyCode;
+    lastAutoFilledCodeRef.current = codeToApply;
+    setEditingVendor(prev => (prev ? { ...prev, company_code: codeToApply } : null));
+    clearCompanyCodeError();
+  };
+
+  const requestNextCodeForCity = async (cityValue: string, options?: { force?: boolean }) => {
+    if (!cityValue) return;
+    const prefix = resolveCityCodePrefix(cityValue, cities);
+    const currentCode = (currentCodeRef.current || '').trim();
+
+    if (!options?.force && currentCode) {
+      const lowerCode = currentCode.toLowerCase();
+      const matchesTargetFormat = prefix
+        ? lowerCode.startsWith(prefix) && /^\d+$/.test(lowerCode.slice(prefix.length))
+        : /^\d+$/.test(lowerCode);
+
+      // Keep the code if it already matches the newly selected city's prefix+number format
+      // (preserves user-entered codes for that city and avoids redundant RPC calls for identical prefixes).
+      if (matchesTargetFormat) {
+        return;
+      }
+    }
+
+    const reqId = ++codeRequestSeqRef.current;
+    setIsFetchingNextCode(true);
+    try {
+      const nextCode = await computeNextFreeCompanyCode(prefix, editingVendor.id, existingVendors);
+      if (reqId !== codeRequestSeqRef.current || !nextCode) return;
+      lastAutoFilledCodeRef.current = nextCode;
+      setEditingVendor(prev => (prev ? { ...prev, company_code: nextCode } : null));
+      clearCompanyCodeError();
+    } finally {
+      if (reqId === codeRequestSeqRef.current) {
+        setIsFetchingNextCode(false);
+      }
+    }
+  };
+
+  // Auto-fill and dynamically switch company_code when selecting or toggling cities during new supplier creation
+  useEffect(() => {
+    if (!isNew) return;
+    const cityVal = (editingVendor.city || '').trim();
+    if (!cityVal) {
+      lastHandledCityRef.current = '';
+      return;
+    }
+    if (lastHandledCityRef.current === cityVal) return;
+    lastHandledCityRef.current = cityVal;
+    requestNextCodeForCity(cityVal);
+  }, [isNew, editingVendor.city, cities]);
 
   const [isContactModalOpen, setIsContactModalOpen] = useState(false);
   const [activeContact, setActiveContact] = useState<VendorContact | null>(null);
@@ -330,16 +407,19 @@ export default function VendorForm({
         if (!codeInput) {
           otherErrors.company_code = 'კოდი სავალდებულო და უნიკალურია.';
         }
+        setSuggestedCompanyCode(null);
         setFieldErrors(otherErrors);
         return;
       }
 
       // ONLY when all other mandatory fields are completely filled in:
-      // If company_code is missing, compute next free code from memory/cache
+      // If company_code is missing, compute next free code for the selected city's prefix
+      const cityCodePrefix = resolveCityCodePrefix(editingVendor.city, cities);
       if (!codeInput) {
-        const nextCode = await computeNextFreeCompanyCode(editingVendor.id, existingVendors);
+        const nextCode = await computeNextFreeCompanyCode(cityCodePrefix, editingVendor.id, existingVendors);
+        setSuggestedCompanyCode(nextCode || null);
         setFieldErrors({
-          company_code: `კოდი სავალდებულო და უნიკალურია. შემდეგი თავისუფალი კოდი: ${nextCode}`
+          company_code: 'კოდი სავალდებულო და უნიკალურია.'
         });
         return;
       }
@@ -348,9 +428,10 @@ export default function VendorForm({
       if (changeFlags.companyCodeChanged) {
         const isDuplicate = await checkCompanyCodeDuplicate(codeInput, editingVendor.id, existingVendors);
         if (isDuplicate) {
-          const nextCode = await computeNextFreeCompanyCode(editingVendor.id, existingVendors);
+          const nextCode = await computeNextFreeCompanyCode(cityCodePrefix, editingVendor.id, existingVendors);
+          setSuggestedCompanyCode(nextCode || null);
           setFieldErrors({
-            company_code: `აღნიშნული კოდი უკვე დაკავებულია. შემდეგი თავისუფალი კოდი: ${nextCode}`
+            company_code: 'აღნიშნული კოდი დაკავებულია.'
           });
           return;
         }
@@ -358,6 +439,7 @@ export default function VendorForm({
 
       needsUserCreationOrUpdate = valRes.needsUserCreationOrUpdate;
     }
+    setSuggestedCompanyCode(null);
     setFieldErrors({});
 
     const executeSave = async () => {
@@ -660,6 +742,12 @@ export default function VendorForm({
                 districts={districts}
                 directions={directions}
                 currentUser={currentUser}
+                isNew={isNew}
+                isFetchingNextCode={isFetchingNextCode}
+                onAutoFillCode={() => requestNextCodeForCity(editingVendor.city, { force: true })}
+                suggestedCompanyCode={suggestedCompanyCode}
+                onApplySuggestedCode={handleApplySuggestedCode}
+                onClearSuggestedCode={() => setSuggestedCompanyCode(null)}
               />
 
               {/* Supplier Login Account Fields */}
