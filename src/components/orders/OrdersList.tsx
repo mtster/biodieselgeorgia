@@ -26,6 +26,7 @@ interface Props {
   page?: number;
   onPageChange?: (newPage: number) => void;
   isLoading?: boolean;
+  isSearching?: boolean;
 }
 
 export default function OrdersList({
@@ -46,7 +47,8 @@ export default function OrdersList({
   serverTotalCount,
   page,
   onPageChange,
-  isLoading
+  isLoading,
+  isSearching
 }: Props) {
   const cityMap = new Map<string, string>();
   (cities || []).forEach(c => {
@@ -505,6 +507,7 @@ export default function OrdersList({
       page={page}
       onPageChange={onPageChange}
       isLoading={isLoading}
+      isSearching={isSearching}
     />
   );
 }

@@ -251,6 +251,7 @@ export default function VendorsView({
             page={page}
             onPageChange={setPage}
             isLoading={isVendorsLoading}
+            isSearching={isVendorsSearching}
           />
         </div>
       )}

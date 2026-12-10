@@ -67,3 +67,26 @@ body {
 input, select, textarea, button {
   font-family: var(--font-sans) !important;
 }
+
+@keyframes biodiesel-header-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(275%);
+  }
+}
+
+.animate-biodiesel-sweep {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(6, 95, 70, 0.25) 18%,
+    rgba(5, 150, 105, 0.92) 52%,
+    rgba(4, 120, 87, 0.7) 78%,
+    transparent 100%
+  );
+  box-shadow: 0 1px 7px 0 rgba(4, 120, 87, 0.35), 0 0 3px 0 rgba(16, 185, 129, 0.28);
+  animation: biodiesel-header-sweep 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}

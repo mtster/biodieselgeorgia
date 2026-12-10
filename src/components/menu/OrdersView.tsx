@@ -235,6 +235,7 @@ export default function OrdersView({
             page={page}
             onPageChange={setPage}
             isLoading={isOrdersLoading}
+            isSearching={isOrdersSearching}
           />
         </div>
       )}

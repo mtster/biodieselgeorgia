@@ -592,6 +592,7 @@ export default function CommunicationsView({
         page={page}
         onPageChange={setPage}
         isLoading={isCommsLoading}
+        isSearching={isCommsSearching}
       />
 
       <CommunicationFormModal

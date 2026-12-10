@@ -1120,22 +1120,42 @@ export default function DashboardView({
               {searchTerm.trim() ? (t("No matching orders found") || "შესაბამისი შეკვეთები ვერ მოიძებნა") : (t("No completed orders today") || "დღეს შესრულებული შეკვეთები არ მოიძებნა")}
             </div>
           ) : (
-            <div 
-              onScroll={handleCompletedOrdersScroll}
-              className="flex-1 min-h-0 overflow-auto rounded-xl border border-gray-100"
-            >
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="sticky top-0 bg-slate-50 border-b border-gray-100 z-10 shadow-2xs">
-                  <tr>
-                    <th className="px-3.5 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider bg-slate-50">{t("მომწოდებელი") || "მომწოდებელი"}</th>
-                    <th className="px-3 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider text-center whitespace-nowrap bg-slate-50">{t("ტრანსპორტი") || "ტრანსპორტი"}</th>
-                    <th className="px-3.5 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider text-center whitespace-nowrap bg-slate-50">{t("Completed At") || "შესრულდა"}</th>
-                    <th className="px-3 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider text-center whitespace-nowrap bg-slate-50">{t("Fact Qty") || "ფაქტ. რაოდენობა"}</th>
-                    <th className="px-3 py-2 text-[10px] font-bold text-sky-900 uppercase tracking-wider text-center whitespace-nowrap bg-sky-100/70 border-x border-sky-100/60">{t("Fact Pickup / Dropoff") || "ფაქტ. გამოტანა/დატოვება"}</th>
-                    <th className="px-3 py-2 text-[10px] font-bold text-amber-900 uppercase tracking-wider text-center whitespace-nowrap bg-amber-50/70 border-x border-amber-100/60">{t("Order Pickup / Dropoff") || "შეკვ. გამოტანა/წამოღება"}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
+            <div className="flex-1 min-h-0 relative rounded-xl border border-gray-100 overflow-hidden flex flex-col">
+              {/* Sleek biodiesel-green traveling shimmer sweep along the table header bottom border while searching */}
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-[31px] inset-x-0 h-[8px] z-20 overflow-hidden transition-opacity ease-out ${
+                  isSearchingCompletedOrders ? 'opacity-100 duration-200' : 'opacity-0 duration-500'
+                }`}
+              >
+                <div className="relative w-full h-[1.5px] bg-emerald-700/15">
+                  <div
+                    className={`absolute inset-y-0 left-0 w-[38%] rounded-full ${
+                      isSearchingCompletedOrders ? 'animate-biodiesel-sweep' : ''
+                    }`}
+                  />
+                </div>
+              </div>
+              <div 
+                onScroll={handleCompletedOrdersScroll}
+                className="flex-1 min-h-0 overflow-auto"
+              >
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className={`sticky top-0 bg-slate-50 border-b z-10 shadow-2xs transition-colors ease-out ${
+                    isSearchingCompletedOrders ? 'border-emerald-700/20 duration-200' : 'border-gray-100 duration-500'
+                  }`}>
+                    <tr className="h-8">
+                      <th className="px-3.5 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider bg-slate-50 whitespace-nowrap">{t("მომწოდებელი") || "მომწოდებელი"}</th>
+                      <th className="px-3 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider text-center whitespace-nowrap bg-slate-50">{t("ტრანსპორტი") || "ტრანსპორტი"}</th>
+                      <th className="px-3.5 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider text-center whitespace-nowrap bg-slate-50">{t("Completed At") || "შესრულდა"}</th>
+                      <th className="px-3 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider text-center whitespace-nowrap bg-slate-50">{t("Fact Qty") || "ფაქტ. რაოდენობა"}</th>
+                      <th className="px-3 py-2 text-[10px] font-bold text-sky-900 uppercase tracking-wider text-center whitespace-nowrap bg-sky-100/70 border-x border-sky-100/60">{t("Fact Pickup / Dropoff") || "ფაქტ. გამოტანა/დატოვება"}</th>
+                      <th className="px-3 py-2 text-[10px] font-bold text-amber-900 uppercase tracking-wider text-center whitespace-nowrap bg-amber-50/70 border-x border-amber-100/60">{t("Order Pickup / Dropoff") || "შეკვ. გამოტანა/წამოღება"}</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y divide-gray-100 transition-opacity duration-300 ease-out ${
+                    isSearchingCompletedOrders ? 'opacity-60' : 'opacity-100'
+                  }`}>
                   {filteredCompletedOrders.map(order => {
                     const vJoined = (order as any).vendors;
                     const vFromLookup = order.vendor_id ? vendorLookup[order.vendor_id] : null;
@@ -1230,6 +1250,7 @@ export default function DashboardView({
                   {t("Loading more...") || "იტვირთება..."}
                 </div>
               )}
+              </div>
             </div>
           )}
         </div>

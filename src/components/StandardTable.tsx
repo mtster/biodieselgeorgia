@@ -25,6 +25,7 @@ interface StandardTableProps<T> {
   tableScrollClassName?: string;
   onScroll?: React.UIEventHandler<HTMLDivElement>;
   isLoadingMore?: boolean;
+  isSearching?: boolean;
 }
 
 export function StandardTable<T>({
@@ -40,7 +41,8 @@ export function StandardTable<T>({
   onPageChange,
   tableScrollClassName,
   onScroll,
-  isLoadingMore = false
+  isLoadingMore = false,
+  isSearching = false
 }: StandardTableProps<T>) {
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 12;
@@ -80,6 +82,22 @@ export function StandardTable<T>({
 
   return (
     <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden flex flex-col relative">
+      {/* Sleek biodiesel-green traveling shimmer sweep along the table header bottom border while searching */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute top-[39px] inset-x-0 h-[8px] z-30 overflow-hidden transition-opacity ease-out ${
+          isSearching ? 'opacity-100 duration-200' : 'opacity-0 duration-500'
+        }`}
+      >
+        <div className="relative w-full h-[1.5px] bg-emerald-700/15">
+          <div
+            className={`absolute inset-y-0 left-0 w-[38%] rounded-full ${
+              isSearching ? 'animate-biodiesel-sweep' : ''
+            }`}
+          />
+        </div>
+      </div>
+
       <div 
         className={`overflow-x-auto ${tableScrollClassName || ''}`}
         onScroll={onScroll}
@@ -93,7 +111,9 @@ export function StandardTable<T>({
                 return (
                   <th
                     key={col.key || idx}
-                    className={`py-1.5 ${hasCustomPx ? '' : 'px-3.5'} text-[11px] text-gray-400 uppercase font-mono bg-slate-50 z-20 border-b border-gray-200 whitespace-nowrap ${hasAlign ? '' : 'text-left'} align-middle ${
+                    className={`py-1.5 ${hasCustomPx ? '' : 'px-3.5'} text-[11px] text-gray-400 uppercase font-mono bg-slate-50 z-20 border-b whitespace-nowrap transition-colors ease-out ${
+                      isSearching ? 'border-emerald-700/20 duration-200' : 'border-gray-200 duration-500'
+                    } ${hasAlign ? '' : 'text-left'} align-middle ${
                       col.className || ''
                     }`}
                   >
@@ -103,7 +123,11 @@ export function StandardTable<T>({
               })}
             </tr>
           </thead>
-          <tbody className="divide-y divide-gray-100 bg-white">
+          <tbody
+            className={`divide-y divide-gray-100 bg-white transition-opacity duration-300 ease-out ${
+              isSearching ? 'opacity-60' : 'opacity-100'
+            }`}
+          >
             {isLoading && displayedData.length === 0 ? (
               <tr>
                 <td colSpan={columns.length} className="py-12 text-center text-xs text-gray-500 bg-slate-50/40 select-none font-sans font-semibold">

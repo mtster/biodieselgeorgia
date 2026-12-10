@@ -243,6 +243,7 @@ export default function HistoryView({ users = [], currentUser = null }: Props) {
           page={page}
           onPageChange={setPage}
           isLoading={isLoading}
+          isSearching={isHistorySearching}
           emptyMessage="არჩეული ფილტრებით ჩანაწერები არ მოიძებნა."
         />
       </div>

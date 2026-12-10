@@ -24,6 +24,7 @@ interface Props {
   page?: number;
   onPageChange?: (newPage: number) => void;
   isLoading?: boolean;
+  isSearching?: boolean;
 }
 
 export default function VendorsList({
@@ -40,7 +41,8 @@ export default function VendorsList({
   serverTotalCount,
   page,
   onPageChange,
-  isLoading
+  isLoading,
+  isSearching
 }: Props) {
   const [hoveredTooltip, setHoveredTooltip] = useState<{
     items: { key: string; author: string; date: string; content: string }[];
@@ -400,6 +402,7 @@ export default function VendorsList({
         page={page}
         onPageChange={onPageChange}
         isLoading={isLoading}
+        isSearching={isSearching}
       />
 
       {hoveredTooltip && (

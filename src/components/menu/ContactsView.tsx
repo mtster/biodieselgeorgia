@@ -446,6 +446,7 @@ export default function ContactsView({
             page={page}
             onPageChange={setPage}
             isLoading={isContactsLoading}
+            isSearching={isContactsSearching}
           />
         </>
       )}
