@@ -59,6 +59,8 @@ export default function VendorsView({
     searchTerm,
     setSearchTerm,
     triggerImmediateSearch,
+    clearSearch,
+    isVendorsSearching,
     selectedCity,
     setSelectedCity,
     selectedDistrict,
@@ -212,6 +214,8 @@ export default function VendorsView({
             searchTerm={searchTerm}
             setSearchTerm={setSearchTerm}
             triggerImmediateSearch={triggerImmediateSearch}
+            clearSearch={clearSearch}
+            isSearching={isVendorsSearching}
             selectedCity={selectedCity}
             setSelectedCity={setSelectedCity}
             selectedDistrict={selectedDistrict}

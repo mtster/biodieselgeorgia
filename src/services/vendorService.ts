@@ -691,11 +691,11 @@ export async function getVendorsPaginated(
       if (safeTerm) {
         const term = `%${safeTerm}%`;
         const digitsOnly = safeTerm.replace(/[^0-9]/g, '');
+        const isPhoneLikeQuery = /^[\d\s+\-()]+$/.test(safeTerm) && digitsOnly.length >= 5;
 
         let matchedVendorIds: string[] = [];
-        // Only search contacts phone numbers if the user typed at least 3 digits (e.g., phone numbers).
-        // If the user typed letters/words (e.g. Georgian letters), skip querying contacts by phone completely.
-        if (digitsOnly.length >= 3) {
+        // Only search contacts phone numbers when the query looks like a phone number (no letters or # symbols, at least 5 digits).
+        if (isPhoneLikeQuery) {
           try {
             let contactSearch = supabase
               .from('vendor_contacts')
@@ -841,6 +841,7 @@ export async function getVendorsPaginated(
   if (filters?.searchTerm?.trim()) {
     const rawTerm = filters.searchTerm.trim().toLowerCase();
     const digitsOnly = rawTerm.replace(/[^0-9]/g, '');
+    const isPhoneLikeQuery = /^[\d\s+\-()]+$/.test(rawTerm) && digitsOnly.length >= 5;
     filtered = filtered.filter(v => {
       const matchDirect = 
         (v.trade_name || '').toLowerCase().includes(rawTerm) || 
@@ -850,12 +851,14 @@ export async function getVendorsPaginated(
         (v.address || '').toLowerCase().includes(rawTerm);
       if (matchDirect) return true;
 
-      // Check active contacts only
+      if (!isPhoneLikeQuery) return false;
+
+      // Check active contacts only when query is a phone number
       const activeContacts = (v.contacts || []).filter(c => !c.is_deleted && c.is_active !== false);
       return activeContacts.some(c => {
         const phone = (c.phone || '').toLowerCase();
         const pDigits = phone.replace(/[^0-9]/g, '');
-        return phone.includes(rawTerm) || (digitsOnly.length >= 3 && pDigits.includes(digitsOnly));
+        return phone.includes(rawTerm) || pDigits.includes(digitsOnly);
       });
     });
   }

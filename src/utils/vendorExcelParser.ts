@@ -399,3 +399,78 @@ export function normalizeExcelCompanyCode(raw: unknown): string {
   if (raw === undefined || raw === null) return '';
   return String(raw).replace(INVISIBLE_UNICODE_REGEX, '').trim();
 }
+
+export type CanonicalVendorStatus = 'Active' | 'Under Negotiation' | 'Seasonal' | 'Closed' | 'Unclear';
+
+/**
+ * Maps Georgian and English Excel status cell values (e.g. "მუშაობს", "სეზონური")
+ * to canonical database Vendor status enum values. Defaults to "Active" when empty/unrecognized.
+ */
+export function parseExcelVendorStatus(raw: unknown): CanonicalVendorStatus {
+  if (raw === undefined || raw === null) return 'Active';
+  const cleaned = String(raw)
+    .replace(INVISIBLE_UNICODE_REGEX, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+  if (!cleaned || cleaned === '-' || cleaned === '—' || cleaned === '–') {
+    return 'Active';
+  }
+
+  // Check negative/closed variants before positive "მუშაობს"
+  if (
+    cleaned === 'closed' ||
+    cleaned === 'inactive' ||
+    cleaned === 'დახურული' ||
+    cleaned === 'დაიხურა' ||
+    cleaned === 'არ მუშაობს' ||
+    cleaned === 'შეჩერებული' ||
+    cleaned === 'არააქტიური' ||
+    cleaned.includes('არ მუშაობ') ||
+    cleaned.includes('დახურ')
+  ) {
+    return 'Closed';
+  }
+
+  if (
+    cleaned === 'seasonal' ||
+    cleaned === 'სეზონური' ||
+    cleaned.includes('სეზონ')
+  ) {
+    return 'Seasonal';
+  }
+
+  if (
+    cleaned === 'under negotiation' ||
+    cleaned === 'negotiation' ||
+    cleaned === 'მოლაპარაკების პროცესში' ||
+    cleaned === 'მოლაპარაკება' ||
+    cleaned === 'მოლაპარაკებაში' ||
+    cleaned.includes('მოლაპარაკ')
+  ) {
+    return 'Under Negotiation';
+  }
+
+  if (
+    cleaned === 'unclear' ||
+    cleaned === 'გაურკვეველი' ||
+    cleaned.includes('გაურკვევ')
+  ) {
+    return 'Unclear';
+  }
+
+  if (
+    cleaned === 'active' ||
+    cleaned === 'working' ||
+    cleaned === 'მუშაობს' ||
+    cleaned === 'მუშა' ||
+    cleaned === 'აქტიური' ||
+    cleaned.includes('მუშაობ')
+  ) {
+    return 'Active';
+  }
+
+  return 'Active';
+}
+

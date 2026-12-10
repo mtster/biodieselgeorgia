@@ -615,7 +615,7 @@ export default function DashboardView({
     };
   }, [trimmedDebouncedSearch, todayDateStr, dbCompletedOrders]);
 
-  // Display DB search results when searching, or paginated orders otherwise
+  // Display DB search results when searching, keeping previous rows visible until new results arrive
   const filteredCompletedOrders = useMemo(() => {
     if (!isSearchActive) {
       return dbCompletedOrders;
@@ -623,16 +623,11 @@ export default function DashboardView({
     if (searchedCompletedOrders && searchedCompletedOrders.term === trimmedSearch) {
       return searchedCompletedOrders.orders;
     }
-    const term = trimmedSearch.toLowerCase();
-    const basePool = searchedCompletedOrders?.orders?.length ? searchedCompletedOrders.orders : dbCompletedOrders;
-    return basePool.filter(order => {
-      const vJoined = (order as any).vendors;
-      const vFromLookup = order.vendor_id ? vendorLookup[order.vendor_id] : null;
-      const vFromSuppliers = suppliers.find(s => s.id === order.vendor_id);
-      const tradeName = vJoined?.trade_name || vFromLookup?.trade_name || vFromSuppliers?.trade_name || order.vendor_name || vJoined?.company_name || '';
-      return tradeName.toLowerCase().includes(term);
-    });
-  }, [isSearchActive, searchedCompletedOrders, dbCompletedOrders, trimmedSearch, vendorLookup, suppliers]);
+    if (isSearchingCompletedOrders || trimmedSearch !== trimmedDebouncedSearch) {
+      return searchedCompletedOrders ? searchedCompletedOrders.orders : dbCompletedOrders;
+    }
+    return searchedCompletedOrders ? searchedCompletedOrders.orders : dbCompletedOrders;
+  }, [isSearchActive, searchedCompletedOrders, dbCompletedOrders, trimmedSearch, trimmedDebouncedSearch, isSearchingCompletedOrders]);
 
   const formatTimeOnly = (dtStr?: string | null) => {
     if (!dtStr) return '-';

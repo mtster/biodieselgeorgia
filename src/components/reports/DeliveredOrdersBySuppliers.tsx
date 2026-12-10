@@ -5,7 +5,7 @@ import PageHeader from '../PageHeader';
 import CentralSearchBar, { SearchSuggestionItem } from '../CentralSearchBar';
 import PeriodFilter from '../PeriodFilter';
 import { t, formatDate } from '../../utils/lang';
-import { useDebounce } from '../../hooks/useDebounce';
+import { useImmediateDebounce } from '../../hooks/useDebounce';
 import { getVendorsPaginated } from '../../services/vendorService';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 
@@ -38,7 +38,7 @@ export default function DeliveredOrdersBySuppliers({
   const [selectedDistrict, setSelectedDistrict] = useState('');
   const [selectedManager, setSelectedManager] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
-  const debouncedSearch = useDebounce(searchTerm, 250);
+  const [debouncedSearch, triggerImmediateSearch] = useImmediateDebounce(searchTerm, 250);
   const [remoteSuppliers, setRemoteSuppliers] = useState<Vendor[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -442,6 +442,12 @@ export default function DeliveredOrdersBySuppliers({
                       setSelectedVendorObj(null);
                     }
                   }
+                }}
+                onSearchSubmit={triggerImmediateSearch}
+                onClear={() => {
+                  setSearchTerm('');
+                  setSelectedVendorId(null);
+                  setSelectedVendorObj(null);
                 }}
                 suggestions={searchSuggestions}
                 isSearching={isSearching}

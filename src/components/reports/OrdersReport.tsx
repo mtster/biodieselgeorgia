@@ -5,7 +5,7 @@ import PageHeader from '../PageHeader';
 import CentralSearchBar, { SearchSuggestionItem } from '../CentralSearchBar';
 import PeriodFilter from '../PeriodFilter';
 import { t, formatDate, formatPhone } from '../../utils/lang';
-import { useDebounce } from '../../hooks/useDebounce';
+import { useImmediateDebounce } from '../../hooks/useDebounce';
 import { getVendorsPaginated } from '../../services/vendorService';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 
@@ -42,7 +42,7 @@ export default function OrdersReport({
   const [selectedDistrict, setSelectedDistrict] = useState('');
   const [selectedManager, setSelectedManager] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
-  const debouncedSearch = useDebounce(searchTerm, 250);
+  const [debouncedSearch, triggerImmediateSearch] = useImmediateDebounce(searchTerm, 250);
   const [remoteSuppliers, setRemoteSuppliers] = useState<Vendor[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -708,6 +708,7 @@ export default function OrdersReport({
                     null;
                   setSelectedVendorObj(found);
                 }}
+                onSearchSubmit={triggerImmediateSearch}
                 onClear={() => {
                   setSearchTerm('');
                   setSelectedVendorId(null);

@@ -42,13 +42,6 @@ export function useOrdersViewState({
 
   const queryClient = useQueryClient();
 
-  const {
-    searchTerm,
-    setSearchTerm,
-    debouncedSearchTerm,
-    triggerImmediateSearch
-  } = useDebouncedSearch('', 350);
-
   const [selectedStatus, setSelectedStatus] = useState<string>('');
   const [selectedCity, setSelectedCity] = useState<string>('');
   const [selectedDistrict, setSelectedDistrict] = useState<string>('');
@@ -68,10 +61,18 @@ export function useOrdersViewState({
 
   const [page, setPage] = useState(1);
 
-  // Reset page when filters change
+  const {
+    searchTerm,
+    setSearchTerm,
+    debouncedSearchTerm,
+    triggerImmediateSearch,
+    clearSearch
+  } = useDebouncedSearch('', 350, () => setPage(1));
+
+  // Reset page when dropdown/date filters change
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearchTerm, selectedStatus, selectedCity, selectedDistrict, selectedDirection, selectedVehicle, selectedManager, startDate, endDate]);
+  }, [selectedStatus, selectedCity, selectedDistrict, selectedDirection, selectedVehicle, selectedManager, startDate, endDate]);
 
   const isLogisticsManager = currentEmployee?.role === 'logistics_manager';
   const todayTbilisi = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tbilisi" }).format(new Date());
@@ -91,10 +92,11 @@ export function useOrdersViewState({
     endDate: effectiveEndDate
   };
 
-  const { data: paginatedData, isLoading: isOrdersLoading } = usePaginatedOrders(page, filters, currentEmployee);
+  const { data: paginatedData, isLoading: isOrdersLoading, isFetching: isOrdersFetching } = usePaginatedOrders(page, filters, currentEmployee);
 
   const displayOrders = paginatedData?.orders || [];
   const totalOrdersCount = paginatedData?.totalCount || 0;
+  const isOrdersSearching = isOrdersFetching && Boolean(debouncedSearchTerm.trim());
 
   // Active form management
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
@@ -352,6 +354,8 @@ export function useOrdersViewState({
     searchTerm,
     setSearchTerm,
     triggerImmediateSearch,
+    clearSearch,
+    isOrdersSearching,
     selectedStatus,
     setSelectedStatus,
     selectedCity,

@@ -5,7 +5,7 @@ interface CacheEntry<T> {
 
 class SimpleCache {
   private store: Record<string, CacheEntry<any>> = {};
-  private ttl: number = 5 * 60 * 1000; // 5 minutes standard TTL
+  private ttl: number = 15 * 60 * 1000; // 15 minutes TTL (invalidated immediately on mutations/realtime)
 
   set<T>(key: string, data: T): void {
     this.store[key] = {

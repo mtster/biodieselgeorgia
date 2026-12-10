@@ -60,6 +60,8 @@ export default function OrdersView({
     searchTerm,
     setSearchTerm,
     triggerImmediateSearch,
+    clearSearch,
+    isOrdersSearching,
     selectedStatus,
     setSelectedStatus,
     selectedCity,
@@ -186,6 +188,8 @@ export default function OrdersView({
             searchTerm={searchTerm}
             setSearchTerm={setSearchTerm}
             triggerImmediateSearch={triggerImmediateSearch}
+            clearSearch={clearSearch}
+            isSearching={isOrdersSearching}
             isLogisticsManager={isLogisticsManager}
             startDate={startDate}
             setStartDate={setStartDate}

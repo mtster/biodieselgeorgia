@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Vendor, Order } from '../../types';
 import { t } from '../../utils/lang';
-import { useDebounce } from '../../hooks/useDebounce';
+import { useImmediateDebounce } from '../../hooks/useDebounce';
 import { getVendorsPaginated, getVendorById } from '../../services/vendorService';
-import { Loader2, Search, Building2, MapPin } from 'lucide-react';
+import { Loader2, Search, Building2, MapPin, X } from 'lucide-react';
 
 interface Props {
   vendorSearch: string;
@@ -32,7 +32,7 @@ export default function SupplierAutocomplete({
   address,
   initialVendor
 }: Props) {
-  const debouncedSearch = useDebounce(vendorSearch, 250);
+  const [debouncedSearch, triggerImmediateSearch] = useImmediateDebounce(vendorSearch, 250);
   const [remoteSuppliers, setRemoteSuppliers] = useState<Vendor[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -295,6 +295,13 @@ export default function SupplierAutocomplete({
               setFieldErrors((prev) => ({ ...prev, vendor_id: '' }));
             }
           }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              setShowVendorSuggestions(true);
+              triggerImmediateSearch();
+            }
+          }}
           onFocus={() => setShowVendorSuggestions(true)}
           className="w-full bg-transparent border-none outline-none focus:outline-none p-0 text-xs font-sans text-gray-900 flex-1 min-w-[80px]"
         />
@@ -308,11 +315,29 @@ export default function SupplierAutocomplete({
           </span>
         )}
 
-        <div className="flex items-center pl-2 pointer-events-none text-gray-400 shrink-0">
-          {isSearching ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+        <div className="flex items-center gap-1.5 pl-2 text-gray-400 shrink-0">
+          {isSearching && (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 pointer-events-none" />
+          )}
+          {vendorSearch ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setVendorSearch('');
+                setSelectedVendorObj(null);
+                setEditingOrder((prev) => (prev ? { ...prev, vendor_id: '', vendor_name: '', address: '' } : null));
+                if (fieldErrors.vendor_id) {
+                  setFieldErrors((prev) => ({ ...prev, vendor_id: '' }));
+                }
+                inputRef.current?.focus();
+              }}
+              className="p-0.5 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200/60 transition-colors focus:outline-none cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           ) : (
-            <Search className="w-3.5 h-3.5 text-gray-300" />
+            !isSearching && <Search className="w-3.5 h-3.5 text-gray-300 pointer-events-none" />
           )}
         </div>
       </div>

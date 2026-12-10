@@ -45,12 +45,14 @@ export default function HistoryView({ users = [], currentUser = null }: Props) {
     searchTerm,
     setSearchTerm,
     debouncedSearchTerm,
-  } = useDebouncedSearch('', 350);
+    triggerImmediateSearch,
+    clearSearch,
+  } = useDebouncedSearch('', 350, () => setPage(1));
 
-  // Reset page to 1 whenever any filter or search term changes
+  // Reset page to 1 whenever date/dropdown filters change
   useEffect(() => {
     setPage(1);
-  }, [startDate, endDate, debouncedSearchTerm, selectedActorId, selectedEntityType, selectedAction]);
+  }, [startDate, endDate, selectedActorId, selectedEntityType, selectedAction]);
 
   const historyFilters = useMemo(
     () => ({
@@ -64,11 +66,12 @@ export default function HistoryView({ users = [], currentUser = null }: Props) {
     [startDate, endDate, debouncedSearchTerm, selectedActorId, selectedEntityType, selectedAction]
   );
 
-  const { data: paginatedData, isLoading } = usePaginatedHistory(
+  const { data: paginatedData, isLoading, isFetching } = usePaginatedHistory(
     page,
     historyFilters,
     currentUser
   );
+  const isHistorySearching = isFetching && Boolean(debouncedSearchTerm.trim());
 
   // Live user filter options by UUID (so renamed users always match via actor_id FK)
   const actorFilterOptions = useMemo(() => {
@@ -200,6 +203,9 @@ export default function HistoryView({ users = [], currentUser = null }: Props) {
           <CentralSearchBar
             searchTerm={searchTerm}
             onSearchChange={setSearchTerm}
+            onSearchSubmit={triggerImmediateSearch}
+            onClear={clearSearch}
+            isSearching={isHistorySearching}
             idPrefix="history-search"
             searchPlaceholder="მოძებნეთ მომხმარებელი, მომწოდებელი, შეკვეთა, ტრანსპორტი..."
             filters={[

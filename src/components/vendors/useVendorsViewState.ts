@@ -32,13 +32,6 @@ export function useVendorsViewState({
   const canDelete = currentUser?.role === 'admin' || currentUser?.permissions?.['suppliers']?.includes('delete');
   const canAddOrder = currentUser?.role === 'admin' || currentUser?.permissions?.['orders']?.includes('add');
 
-  const {
-    searchTerm,
-    setSearchTerm,
-    debouncedSearchTerm,
-    triggerImmediateSearch
-  } = useDebouncedSearch('', 850);
-
   const [selectedCity, setSelectedCity] = useState('');
   const [selectedDistrict, setSelectedDistrict] = useState('');
   const [selectedSalesManager, setSelectedSalesManager] = useState('');
@@ -49,10 +42,18 @@ export function useVendorsViewState({
   const [showGeolocationModal, setShowGeolocationModal] = useState(false);
   const queryClient = useQueryClient();
 
-  // Reset page to 1 when filters change
+  const {
+    searchTerm,
+    setSearchTerm,
+    debouncedSearchTerm,
+    triggerImmediateSearch,
+    clearSearch
+  } = useDebouncedSearch('', 850, () => setPage(1));
+
+  // Reset page to 1 when dropdown filters change
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearchTerm, selectedCity, selectedDistrict, selectedSalesManager, selectedOperationManager, selectedDirection, selectedBankAccountFilter]);
+  }, [selectedCity, selectedDistrict, selectedSalesManager, selectedOperationManager, selectedDirection, selectedBankAccountFilter]);
 
   // Fetch suppliers per page via TanStack Query
   const filters = {
@@ -65,9 +66,10 @@ export function useVendorsViewState({
     hasBankAccount: selectedBankAccountFilter
   };
 
-  const { data: paginatedData, isLoading: isVendorsLoading, refetch: refetchVendors } = usePaginatedVendors(page, filters, currentUser);
+  const { data: paginatedData, isLoading: isVendorsLoading, isFetching: isVendorsFetching, refetch: refetchVendors } = usePaginatedVendors(page, filters, currentUser);
   const displayVendors = paginatedData?.vendors || [];
   const totalVendorsCount = paginatedData?.totalCount || 0;
+  const isVendorsSearching = isVendorsFetching && Boolean(debouncedSearchTerm.trim());
 
   // Auto-select purchasing manager's own name in Sales Manager filter on login/visit
   useEffect(() => {
@@ -271,6 +273,8 @@ export function useVendorsViewState({
     searchTerm,
     setSearchTerm,
     triggerImmediateSearch,
+    clearSearch,
+    isVendorsSearching,
     selectedCity,
     setSelectedCity,
     selectedDistrict,

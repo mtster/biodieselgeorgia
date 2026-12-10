@@ -108,17 +108,13 @@ export default function CentralSearchBar({
           className="flex items-center w-full px-3 py-2 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 focus-within:bg-white rounded-xl focus-within:ring-1 focus-within:ring-emerald-500 focus-within:border-emerald-500 transition-all cursor-text"
         >
           <span className="text-gray-400 pointer-events-none mr-2 shrink-0">
-            {isSearching ? (
-              <Loader2 size={15} className="animate-spin text-emerald-600" />
-            ) : (
-              <Search size={15} />
-            )}
+            <Search size={15} />
           </span>
           <input
             ref={searchInputRef}
             id={`${idPrefix}-input`}
             type="text"
-            placeholder={searchPlaceholder}
+            placeholder={placeholder || searchPlaceholder}
             value={searchTerm}
             onChange={(e) => {
               onSearchChange(e.target.value);
@@ -132,7 +128,9 @@ export default function CentralSearchBar({
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                setShowDropdown(false);
+                if (!suggestions) {
+                  setShowDropdown(false);
+                }
                 onSearchSubmit?.();
               }
             }}
@@ -148,23 +146,29 @@ export default function CentralSearchBar({
             </span>
           )}
 
-          {searchTerm && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (onClear) {
-                  onClear();
-                } else {
-                  onSearchChange('');
-                }
-                setShowDropdown(false);
-              }}
-              className="ml-2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer shrink-0"
-              title={t("Clear")}
-            >
-              <X size={14} />
-            </button>
+          {(isSearching || searchTerm) && (
+            <div className="flex items-center gap-1.5 ml-2 shrink-0">
+              {isSearching && (
+                <Loader2 size={14} className="animate-spin text-emerald-700 shrink-0" />
+              )}
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onClear) {
+                      onClear();
+                    } else {
+                      onSearchChange('');
+                    }
+                    setShowDropdown(false);
+                  }}
+                  className="text-gray-400 hover:text-gray-600 hover:bg-gray-200/60 rounded-full p-0.5 transition-colors focus:outline-none cursor-pointer shrink-0"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
           )}
         </div>
 

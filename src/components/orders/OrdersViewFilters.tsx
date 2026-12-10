@@ -9,6 +9,8 @@ interface OrdersViewFiltersProps {
   searchTerm: string;
   setSearchTerm: (s: string) => void;
   triggerImmediateSearch: () => void;
+  clearSearch: () => void;
+  isSearching?: boolean;
   isLogisticsManager: boolean;
   startDate: string;
   setStartDate: (d: string) => void;
@@ -39,6 +41,8 @@ export const OrdersViewFilters: React.FC<OrdersViewFiltersProps> = ({
   searchTerm,
   setSearchTerm,
   triggerImmediateSearch,
+  clearSearch,
+  isSearching = false,
   isLogisticsManager,
   startDate,
   setStartDate,
@@ -74,6 +78,8 @@ export const OrdersViewFilters: React.FC<OrdersViewFiltersProps> = ({
           searchTerm={searchTerm}
           onSearchChange={setSearchTerm}
           onSearchSubmit={triggerImmediateSearch}
+          onClear={clearSearch}
+          isSearching={isSearching}
           idPrefix="orders-search"
           searchPlaceholder={t("ძებნა მომწოდებლის დასახელებით, იურიდიული პირით, მისამართით ან დოკუმენტის კოდით...") || "ძებნა მომწოდებლის დასახელებით, იურიდიული პირით, მისამართით ან დოკუმენტის კოდით..."}
         />

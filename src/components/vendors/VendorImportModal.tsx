@@ -6,7 +6,17 @@ import {
   ArrowLeft, Wrench
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { saveCity, saveDistrict, saveDirection, saveWarehouse } from '../../services/lookupService';
+import {
+  saveCity,
+  saveDistrict,
+  saveDirection,
+  saveWarehouse,
+  isUnprefixedDefaultCity,
+  cleanCityCodePrefix,
+  normalizeCityCodePrefix,
+  resolveEffectiveCityCodePrefix,
+  hasActiveVendorsWithPrefix,
+} from '../../services/lookupService';
 import { saveUser } from '../../services/userService';
 import { saveVendor, getVendors, generateUuid } from '../../services/vendorService';
 import { logAuditEvent } from '../../services/historyService';
@@ -18,6 +28,7 @@ import {
   normalizeExcelCompanyCode,
   parseExcelBankAccount,
   parseExcelPrice,
+  parseExcelVendorStatus,
   resolveVendorColumnIndices,
 } from '../../utils/vendorExcelParser';
 import VendorPriceBankFixFlow from './VendorPriceBankFixFlow';
@@ -50,6 +61,12 @@ interface ExistingMatchingVendor {
   company_name: string;
   company_code: string;
   id_code: string;
+}
+
+interface CityMissingPrefix {
+  id: string;
+  name: string;
+  inferredPrefix?: string;
 }
 
 const transliterateName = (name: string): string => {
@@ -88,6 +105,11 @@ export default function VendorImportModal({
 
   // Pre-flight scan outcomes for missing lookups
   const [missingCities, setMissingCities] = useState<string[]>([]);
+  const [citiesMissingPrefix, setCitiesMissingPrefix] = useState<CityMissingPrefix[]>([]);
+  const [cityPrefixInputs, setCityPrefixInputs] = useState<Record<string, string>>({});
+  const [resolvedCityPrefixById, setResolvedCityPrefixById] = useState<Record<string, string>>({});
+  const [prefixFormError, setPrefixFormError] = useState<string | null>(null);
+  const [isValidatingPrefixes, setIsValidatingPrefixes] = useState<boolean>(false);
   const [missingDistricts, setMissingDistricts] = useState<{ city: string; district: string }[]>([]);
   const [missingDirections, setMissingDirections] = useState<string[]>([]);
   const [missingWarehouses, setMissingWarehouses] = useState<string[]>([]);
@@ -125,6 +147,11 @@ export default function VendorImportModal({
       setErrorMsg(null);
       setRawRows([]);
       setMissingCities([]);
+      setCitiesMissingPrefix([]);
+      setCityPrefixInputs({});
+      setResolvedCityPrefixById({});
+      setPrefixFormError(null);
+      setIsValidatingPrefixes(false);
       setMissingDistricts([]);
       setMissingDirections([]);
       setMissingWarehouses([]);
@@ -241,7 +268,7 @@ export default function VendorImportModal({
             warehouse: val('warehouse'),
             company_code: normalizeExcelCompanyCode(rawVal('company_code')),
             email: val('email'),
-            status: val('status') || 'Active',
+            status: parseExcelVendorStatus(rawVal('status')),
             contact_cell: val('contact_cell'),
             accountant_cell: val('accountant_cell'),
             manager: val('manager'),
@@ -252,12 +279,24 @@ export default function VendorImportModal({
         setRawRows(parsedRowsClean);
         setErrorMsg(null);
 
-        // Analyze missing lookup entries
-        const sheetCities = Array.from(new Set(parsedRowsClean.map(r => r.city).filter(Boolean))) as string[];
+        // Analyze missing lookup entries (deduplicated case-insensitively)
+        const sheetCitiesMap = new Map<string, string>();
+        parsedRowsClean.forEach(r => {
+          const cTrim = (r.city || '').toString().trim();
+          if (cTrim) {
+            const key = cTrim.toLowerCase();
+            if (!sheetCitiesMap.has(key)) sheetCitiesMap.set(key, cTrim);
+          }
+        });
+        const sheetCities = Array.from(sheetCitiesMap.values());
+
         const sheetDistricts: { city: string; district: string }[] = [];
         parsedRowsClean.forEach(r => {
           if (r.city && r.district) {
-            const exists = sheetDistricts.some(d => d.city === r.city && d.district === r.district);
+            const exists = sheetDistricts.some(
+              d => d.city.trim().toLowerCase() === r.city.trim().toLowerCase() &&
+                   d.district.trim().toLowerCase() === r.district.trim().toLowerCase()
+            );
             if (!exists) {
               sheetDistricts.push({ city: r.city, district: r.district });
             }
@@ -268,19 +307,68 @@ export default function VendorImportModal({
         const sheetManagers = Array.from(new Set(parsedRowsClean.map(r => r.manager).filter(Boolean))) as string[];
 
         // Map lowercases for matching checks
-        const dbCitiesLower = localCities.map(c => c.name.trim().toLowerCase());
+        const dbCityByLower = new Map<string, City>();
+        localCities.forEach(c => {
+          if (c && !c.is_deleted) {
+            dbCityByLower.set(c.name.trim().toLowerCase(), c);
+          }
+        });
         const dbDistrictsLower = localDistricts.map(d => d.name.trim().toLowerCase());
         const dbDirectionsLower = localDirections.map(d => d.name.trim().toLowerCase());
         const dbWarehousesLower = localWarehouses.map(w => w.name.trim().toLowerCase());
         const dbUsersLower = users.map(u => u.name.trim().toLowerCase());
 
-        const missingC = sheetCities.filter(sc => !dbCitiesLower.includes(sc.trim().toLowerCase()));
+        const missingC = sheetCities.filter(sc => !dbCityByLower.has(sc.trim().toLowerCase()));
         const missingD = sheetDistricts.filter(sd => !dbDistrictsLower.includes(sd.district.trim().toLowerCase()));
         const missingDir = sheetDirections.filter(sdir => !dbDirectionsLower.includes(sdir.trim().toLowerCase()));
         const missingWh = sheetWarehouses.filter(sw => !dbWarehousesLower.includes(sw.trim().toLowerCase()));
         const missingM = sheetManagers.filter(sm => !dbUsersLower.includes(sm.trim().toLowerCase()));
 
+        // Check existing non-Tbilisi cities in the Excel file that lack a configured code_prefix
+        const existingWithoutPrefix: CityMissingPrefix[] = [];
+        const seenExistingCityIds = new Set<string>();
+        const initPrefixInputs: Record<string, string> = {};
+
+        for (const sc of sheetCities) {
+          const key = sc.trim().toLowerCase();
+          const matchedCity = dbCityByLower.get(key);
+          if (!matchedCity) {
+            if (!isUnprefixedDefaultCity(sc)) {
+              initPrefixInputs[key] = '';
+            }
+            continue;
+          }
+          if (seenExistingCityIds.has(matchedCity.id)) continue;
+          seenExistingCityIds.add(matchedCity.id);
+
+          if (isUnprefixedDefaultCity(matchedCity.name)) continue;
+
+          const existingPrefix = cleanCityCodePrefix(matchedCity.code_prefix);
+          if (!existingPrefix) {
+            const inferredRaw = await resolveEffectiveCityCodePrefix(matchedCity.id, localCities);
+            const cleanInferred = cleanCityCodePrefix(inferredRaw);
+            existingWithoutPrefix.push({
+              id: matchedCity.id,
+              name: matchedCity.name,
+              inferredPrefix: cleanInferred || undefined,
+            });
+            initPrefixInputs[matchedCity.name.trim().toLowerCase()] = cleanInferred || '';
+          }
+        }
+
+        const initCityPrefixById: Record<string, string> = {};
+        localCities.forEach(c => {
+          if (c && !c.is_deleted && !isUnprefixedDefaultCity(c.name)) {
+            const pref = cleanCityCodePrefix(c.code_prefix);
+            if (pref) initCityPrefixById[c.id] = pref;
+          }
+        });
+
         setMissingCities(missingC);
+        setCitiesMissingPrefix(existingWithoutPrefix);
+        setCityPrefixInputs(initPrefixInputs);
+        setResolvedCityPrefixById(initCityPrefixById);
+        setPrefixFormError(null);
         setMissingDistricts(missingD);
         setMissingDirections(missingDir);
         setMissingWarehouses(missingWh);
@@ -323,11 +411,18 @@ export default function VendorImportModal({
         setWarehouseResolutionMap(initWarehouseMap);
         setManagerResolutionMap(initManagerMap);
 
-        // If lookups are missing, go to resolve step
-        if (missingC.length > 0 || missingD.length > 0 || missingDir.length > 0 || missingWh.length > 0 || missingM.length > 0) {
+        // If lookups or city prefixes are missing, go to resolve step
+        if (
+          missingC.length > 0 ||
+          existingWithoutPrefix.length > 0 ||
+          missingD.length > 0 ||
+          missingDir.length > 0 ||
+          missingWh.length > 0 ||
+          missingM.length > 0
+        ) {
           setStep('resolve');
         } else {
-          // All lookups exist! Calculate matching records in DB and proceed to Check modal
+          // All lookups & prefixes exist! Calculate matching records in DB and proceed to Check modal
           await prepareCheckStep(parsedRowsClean, initCityMap, initDistrictMap, initDirectionMap, initWarehouseMap, initManagerMap);
         }
 
@@ -345,7 +440,7 @@ export default function VendorImportModal({
     reader.readAsArrayBuffer(file);
   };
 
-  // Prepare Check Step: Query existing database records to calculate duplicates/matches
+  // Prepare Check Step: Query existing database records to calculate duplicates/matches (strictly by company_code)
   const prepareCheckStep = async (
     allRows: any[],
     cityMap: Record<string, string>,
@@ -354,81 +449,92 @@ export default function VendorImportModal({
     whMap: Record<string, string>,
     managerMap: Record<string, string>
   ) => {
-    setProgressMsg('მოწმდება ბაზაში არსებული ჩანაწერები...');
-    
-    let dbVendors: ExistingMatchingVendor[] = [];
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const pageSize = 1000;
-        let offset = 0;
-        while (true) {
-          const { data, error } = await supabase
-            .from('vendors')
-            .select('id, id_code, company_name, trade_name, company_code')
-            .eq('is_deleted', false)
-            .order('id', { ascending: true })
-            .range(offset, offset + pageSize - 1);
-          if (error) break;
-          const batch = (data || []) as ExistingMatchingVendor[];
-          dbVendors.push(...batch);
-          if (batch.length < pageSize) break;
-          offset += pageSize;
-        }
-      } catch (err) {
-        console.warn('Failed to query existing vendors directly from Supabase', err);
-      }
-    }
-    if (dbVendors.length === 0) {
-      try {
-        const allDb = await getVendors();
-        dbVendors = allDb.map(v => ({
-          id: v.id,
-          id_code: v.id_code || '',
-          company_name: v.company_name || v.trade_name || '',
-          trade_name: v.trade_name || '',
-          company_code: v.company_code || ''
-        }));
-      } catch (err) {
-        console.warn('Failed to query existing vendors', err);
-      }
-    }
+    const hasAnyCompanyCode = allRows.some(r => Boolean((r.company_code || '').toString().trim()));
 
     const matches: ExistingMatchingVendor[] = [];
     const nonMatches: any[] = [];
-    const seenBatchCodes = new Set<string>();
 
-    allRows.forEach(row => {
-      const codeStr = (row.company_code || '').toString().trim().toLowerCase();
-      const idStr = (row.id_code || '').toString().trim();
+    if (!hasAnyCompanyCode) {
+      // Without company codes, we cannot reliably match rows against existing DB vendors — import all rows directly
+      nonMatches.push(...allRows);
+    } else {
+      setProgressMsg('მოწმდება ბაზაში არსებული ჩანაწერები...');
 
-      let matchedInDb: ExistingMatchingVendor | undefined = undefined;
-
-      if (codeStr) {
-        // Reliable matching: match strictly by company_code (კოდი in Excel)
-        matchedInDb = dbVendors.find(v => (v.company_code || '').toString().trim().toLowerCase() === codeStr);
-      } else if (idStr && idStr !== '204857392') {
-        // Fallback matching: match by id_code if valid and non-generic
-        matchedInDb = dbVendors.find(v => (v.id_code || '').toString().trim() === idStr);
+      let dbVendors: ExistingMatchingVendor[] = [];
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const pageSize = 1000;
+          let offset = 0;
+          while (true) {
+            const { data, error } = await supabase
+              .from('vendors')
+              .select('id, id_code, company_name, trade_name, company_code')
+              .eq('is_deleted', false)
+              .not('company_code', 'is', null)
+              .order('id', { ascending: true })
+              .range(offset, offset + pageSize - 1);
+            if (error) break;
+            const batch = (data || []) as ExistingMatchingVendor[];
+            dbVendors.push(...batch);
+            if (batch.length < pageSize) break;
+            offset += pageSize;
+          }
+        } catch (err) {
+          console.warn('Failed to query existing vendors directly from Supabase', err);
+        }
+      }
+      if (dbVendors.length === 0) {
+        try {
+          const allDb = await getVendors();
+          dbVendors = allDb.map(v => ({
+            id: v.id,
+            id_code: v.id_code || '',
+            company_name: v.company_name || v.trade_name || '',
+            trade_name: v.trade_name || '',
+            company_code: v.company_code || ''
+          }));
+        } catch (err) {
+          console.warn('Failed to query existing vendors', err);
+        }
       }
 
-      const isDuplicateInBatch = !!(codeStr && seenBatchCodes.has(codeStr));
-
-      if (matchedInDb || isDuplicateInBatch) {
-        matches.push({
-          id: matchedInDb?.id || `dup-${Math.random().toString(36).substring(2, 8)}`,
-          trade_name: row.trade_name,
-          company_name: row.company_name || matchedInDb?.company_name || '',
-          company_code: row.company_code || matchedInDb?.company_code || '',
-          id_code: row.id_code || matchedInDb?.id_code || ''
-        });
-      } else {
-        nonMatches.push(row);
+      const dbByCodeLower = new Map<string, ExistingMatchingVendor>();
+      for (const v of dbVendors) {
+        const c = (v.company_code || '').toString().trim().toLowerCase();
+        if (c && !dbByCodeLower.has(c)) {
+          dbByCodeLower.set(c, v);
+        }
       }
 
-      if (codeStr) {
+      const seenBatchCodes = new Set<string>();
+
+      allRows.forEach(row => {
+        const codeStr = (row.company_code || '').toString().trim().toLowerCase();
+
+        // Only check duplicates when the row explicitly has a company_code; never match by id_code
+        if (!codeStr) {
+          nonMatches.push(row);
+          return;
+        }
+
+        const matchedInDb = dbByCodeLower.get(codeStr);
+        const isDuplicateInBatch = seenBatchCodes.has(codeStr);
+
+        if (matchedInDb || isDuplicateInBatch) {
+          matches.push({
+            id: matchedInDb?.id || `dup-${Math.random().toString(36).substring(2, 8)}`,
+            trade_name: row.trade_name,
+            company_name: row.company_name || matchedInDb?.company_name || '',
+            company_code: row.company_code || matchedInDb?.company_code || '',
+            id_code: row.id_code || matchedInDb?.id_code || ''
+          });
+        } else {
+          nonMatches.push(row);
+        }
+
         seenBatchCodes.add(codeStr);
-      }
-    });
+      });
+    }
 
     setMatchingVendors(matches);
     setNonMatchingRows(nonMatches);
@@ -441,33 +547,137 @@ export default function VendorImportModal({
     setStep('check');
   };
 
-  // Interactive lookups auto-creation
+  // Interactive lookups auto-creation & city prefix saving
   const handleResolveAndProceedList = async (resolveEntries: boolean) => {
+    const newNonTbilisiCities = resolveEntries
+      ? missingCities.filter(c => !isUnprefixedDefaultCity(c))
+      : [];
+    const citiesToValidate: Array<{ name: string; existingCity: City | null }> = [
+      ...newNonTbilisiCities.map(name => ({ name, existingCity: null })),
+      ...citiesMissingPrefix.map(c => ({
+        name: c.name,
+        existingCity: localCities.find(lc => lc.id === c.id) || null,
+      })),
+    ];
+
+    if (citiesToValidate.length > 0) {
+      setIsValidatingPrefixes(true);
+      setPrefixFormError(null);
+      try {
+        const missingNames: string[] = [];
+        const seenEnteredPrefixes = new Map<string, string>();
+
+        for (const item of citiesToValidate) {
+          const key = item.name.trim().toLowerCase();
+          const cleaned = cleanCityCodePrefix(cityPrefixInputs[key]);
+          if (!cleaned) {
+            missingNames.push(item.name);
+            continue;
+          }
+
+          if (seenEnteredPrefixes.has(cleaned)) {
+            setPrefixFormError(
+              `პრეფიქსი "${cleaned}" მეორდება (${seenEnteredPrefixes.get(cleaned)}, ${item.name}). თითოეულ ქალაქს უნდა ჰქონდეს უნიკალური პრეფიქსი.`
+            );
+            return;
+          }
+          seenEnteredPrefixes.set(cleaned, item.name);
+
+          const conflictingCity = localCities.find(
+            c =>
+              c &&
+              !c.is_deleted &&
+              c.id !== item.existingCity?.id &&
+              cleanCityCodePrefix(c.code_prefix) === cleaned
+          );
+          if (conflictingCity) {
+            setPrefixFormError(
+              `პრეფიქსი "${cleaned}" უკვე გამოყენებულია ქალაქზე "${conflictingCity.name}". გთხოვთ აირჩიოთ სხვა პრეფიქსი ქალაქისთვის "${item.name}".`
+            );
+            return;
+          }
+        }
+
+        if (missingNames.length > 0) {
+          setPrefixFormError(
+            `გთხოვთ მიუთითოთ კოდის პრეფიქსი ყველა ქალაქისთვის: ${missingNames.join(', ')}`
+          );
+          return;
+        }
+
+        // Verify none of the entered prefixes collide with active vendors belonging to a different city
+        for (const item of citiesToValidate) {
+          const key = item.name.trim().toLowerCase();
+          const cleaned = cleanCityCodePrefix(cityPrefixInputs[key]);
+          const hasConflict = await hasActiveVendorsWithPrefix(cleaned, {
+            excludeCity: item.existingCity,
+          });
+          if (hasConflict) {
+            setPrefixFormError(
+              `პრეფიქსით "${cleaned}" უკვე არსებობს ჩანაწერები სხვა ქალაქში. გთხოვთ მიუთითოთ სხვა პრეფიქსი ქალაქისთვის "${item.name}".`
+            );
+            return;
+          }
+        }
+      } finally {
+        setIsValidatingPrefixes(false);
+      }
+    }
+
+    setPrefixFormError(null);
     setStep('scanning');
     
     let resolvedCityIds = { ...cityResolutionMap };
     let resolvedDistrictIds = { ...districtResolutionMap };
     let resolvedDirectionIds = { ...directionResolutionMap };
     let resolvedWarehouseIds = { ...warehouseResolutionMap };
+    let nextLocalCities = [...localCities];
+    const nextCityPrefixById: Record<string, string> = { ...resolvedCityPrefixById };
 
-    if (resolveEntries) {
-      setProgressMsg('იქმნება ახალი დამხმარე ჩანაწერები (created_by: "import")...');
-      try {
+    try {
+      // Save prefixes onto existing non-Tbilisi cities that were missing a prefix
+      if (citiesMissingPrefix.length > 0) {
+        setProgressMsg('ინახება ქალაქების კოდის პრეფიქსები...');
+        for (const item of citiesMissingPrefix) {
+          const existingCity = nextLocalCities.find(c => c.id === item.id);
+          const cleanedPref = cleanCityCodePrefix(cityPrefixInputs[item.name.trim().toLowerCase()]);
+          if (existingCity && cleanedPref) {
+            const savedC = await saveCity(
+              { ...existingCity, code_prefix: cleanedPref },
+              'import',
+              currentUser?.id,
+              { skipAudit: true }
+            );
+            nextLocalCities = nextLocalCities.map(c => (c.id === savedC.id ? savedC : c));
+            nextCityPrefixById[savedC.id] = cleanedPref;
+          }
+        }
+      }
+
+      if (resolveEntries) {
+        setProgressMsg('იქმნება ახალი დამხმარე ჩანაწერები (created_by: "import")...');
         // Cities
         const newCitiesList: City[] = [];
         for (const cityName of missingCities) {
+          const cityPref = isUnprefixedDefaultCity(cityName)
+            ? null
+            : cleanCityCodePrefix(cityPrefixInputs[cityName.trim().toLowerCase()]) || null;
           const savedC = await saveCity({
             id: '',
             name: cityName,
+            code_prefix: cityPref,
             created_by: 'import',
             is_deleted: false
           }, 'import', currentUser?.id, { skipAudit: true });
           resolvedCityIds[cityName.trim().toLowerCase()] = savedC.id;
           resolvedCityIds[cityName.trim()] = savedC.id;
+          if (cityPref) {
+            nextCityPrefixById[savedC.id] = cityPref;
+          }
           newCitiesList.push(savedC);
         }
         if (newCitiesList.length > 0) {
-          setLocalCities(prev => [...prev, ...newCitiesList]);
+          nextLocalCities = [...nextLocalCities, ...newCitiesList];
         }
 
         // Districts
@@ -529,13 +739,16 @@ export default function VendorImportModal({
         if (newWarehousesList.length > 0) {
           setLocalWarehouses(prev => [...prev, ...newWarehousesList]);
         }
-
-      } catch (e) {
-        console.error('Error auto-creating lookups:', e);
       }
+
+      setLocalCities(nextLocalCities);
+      setResolvedCityPrefixById(nextCityPrefixById);
+    } catch (e) {
+      console.error('Error auto-creating lookups:', e);
     }
 
     setMissingCities([]);
+    setCitiesMissingPrefix([]);
     setMissingDistricts([]);
     setMissingDirections([]);
     setMissingWarehouses([]);
@@ -660,6 +873,16 @@ export default function VendorImportModal({
         if (!effectiveDirectionMap[dir.name.trim()]) effectiveDirectionMap[dir.name.trim()] = dir.id;
       });
 
+      const effectiveCityPrefixById: Record<string, string> = { ...resolvedCityPrefixById };
+      knownCities.forEach(c => {
+        if (c && !c.is_deleted && !isUnprefixedDefaultCity(c.name)) {
+          const pref = cleanCityCodePrefix(c.code_prefix);
+          if (pref && !effectiveCityPrefixById[c.id]) {
+            effectiveCityPrefixById[c.id] = pref;
+          }
+        }
+      });
+
       const createdCitiesBatch: City[] = [];
       const createdDistrictsBatch: District[] = [];
       const createdDirectionsBatch: Direction[] = [];
@@ -671,10 +894,14 @@ export default function VendorImportModal({
           const cLower = rawCity.toLowerCase();
           resolvedCId = effectiveCityMap[cLower] || effectiveCityMap[rawCity] || '';
           if (!resolvedCId) {
-            const savedC = await saveCity({ id: '', name: rawCity, created_by: 'import', is_deleted: false }, 'import', currentUser?.id, { skipAudit: true });
+            const fallbackPref = isUnprefixedDefaultCity(rawCity)
+              ? null
+              : cleanCityCodePrefix(cityPrefixInputs[cLower]) || null;
+            const savedC = await saveCity({ id: '', name: rawCity, code_prefix: fallbackPref, created_by: 'import', is_deleted: false }, 'import', currentUser?.id, { skipAudit: true });
             resolvedCId = savedC.id;
             effectiveCityMap[cLower] = savedC.id;
             effectiveCityMap[rawCity] = savedC.id;
+            if (fallbackPref) effectiveCityPrefixById[savedC.id] = fallbackPref;
             knownCities.push(savedC);
             createdCitiesBatch.push(savedC);
           }
@@ -725,6 +952,129 @@ export default function VendorImportModal({
       if (createdDirectionsBatch.length > 0) setLocalDirections(prev => [...prev, ...createdDirectionsBatch]);
 
       const defaultCityId = knownCities.find(c => c.name.trim() === 'თბილისი')?.id || knownCities[0]?.id || '';
+
+      // Pre-allocate sequential city-prefixed company codes synchronously before parallel batch saves
+      const assignedCodeByRowId = new Map<string, string>();
+      const needsAutoCodes = rowsToImport.some(r => !(r.company_code || '').toString().trim());
+
+      if (needsAutoCodes) {
+        setProgressMsg('მზადდება კომპანიის კოდების თანმიმდევრული მინიჭება...');
+
+        const activeCodesLower: string[] = [];
+        if (isSupabaseConfigured && supabase) {
+          try {
+            const pageSize = 1000;
+            let offset = 0;
+            while (true) {
+              const { data, error } = await supabase
+                .from('vendors')
+                .select('company_code')
+                .eq('is_deleted', false)
+                .not('company_code', 'is', null)
+                .order('id', { ascending: true })
+                .range(offset, offset + pageSize - 1);
+              if (error) break;
+              const batch = data || [];
+              for (const item of batch) {
+                const c = (item.company_code || '').toString().trim().toLowerCase();
+                if (c) activeCodesLower.push(c);
+              }
+              if (batch.length < pageSize) break;
+              offset += pageSize;
+            }
+          } catch (err) {
+            console.warn('Failed to fetch active vendor company codes from Supabase:', err);
+          }
+        }
+
+        if (activeCodesLower.length === 0) {
+          try {
+            const fallbackVendors = await getVendors();
+            for (const v of fallbackVendors) {
+              if (v.is_deleted) continue;
+              const c = (v.company_code || '').toString().trim().toLowerCase();
+              if (c) activeCodesLower.push(c);
+            }
+          } catch (err) {
+            console.warn('Failed to load fallback vendor codes:', err);
+          }
+        }
+
+        // Include explicit codes already present in this import batch so auto-assigned codes never collide
+        for (const r of rowsToImport) {
+          const explicit = (r.company_code || '').toString().trim().toLowerCase();
+          if (explicit) activeCodesLower.push(explicit);
+        }
+
+        const usedExactCodesLower = new Set<string>(activeCodesLower);
+        const usedNumbersByPrefix = new Map<string, Set<number>>();
+        const nextCursorByPrefix = new Map<string, number>();
+
+        const getUsedNumbersForPrefix = (normalizedPrefix: string): Set<number> => {
+          const existing = usedNumbersByPrefix.get(normalizedPrefix);
+          if (existing) return existing;
+          const numSet = new Set<number>();
+          for (const raw of activeCodesLower) {
+            if (!normalizedPrefix) {
+              if (/^\d{1,12}$/.test(raw)) {
+                const parsed = parseInt(raw, 10);
+                if (parsed > 0) numSet.add(parsed);
+              }
+            } else if (raw.startsWith(normalizedPrefix)) {
+              const suffix = raw.slice(normalizedPrefix.length);
+              if (/^\d{1,12}$/.test(suffix)) {
+                const parsed = parseInt(suffix, 10);
+                if (parsed > 0) numSet.add(parsed);
+              }
+            }
+          }
+          usedNumbersByPrefix.set(normalizedPrefix, numSet);
+          return numSet;
+        };
+
+        const allocateNextCode = (normalizedPrefix: string): string => {
+          const numSet = getUsedNumbersForPrefix(normalizedPrefix);
+          let candidate = nextCursorByPrefix.get(normalizedPrefix) || 1;
+          while (numSet.has(candidate) || usedExactCodesLower.has(`${normalizedPrefix}${candidate}`)) {
+            candidate++;
+          }
+          numSet.add(candidate);
+          nextCursorByPrefix.set(normalizedPrefix, candidate + 1);
+          const assigned = `${normalizedPrefix}${candidate}`;
+          usedExactCodesLower.add(assigned);
+          return assigned;
+        };
+
+        const knownCityById = new Map<string, City>();
+        knownCities.forEach(c => {
+          if (c && c.id) knownCityById.set(c.id, c);
+        });
+
+        for (const row of rowsToImport) {
+          const cleanCode = (row.company_code || '').toString().trim();
+          if (cleanCode) {
+            assignedCodeByRowId.set(row.row_id, cleanCode);
+            continue;
+          }
+
+          const cityTrim = (row.city || '').toString().trim();
+          const mappedCityId = (cityTrim ? (effectiveCityMap[cityTrim.toLowerCase()] || effectiveCityMap[cityTrim]) : '') || defaultCityId;
+          const cityObj = mappedCityId ? knownCityById.get(mappedCityId) : undefined;
+          const resolvedCityName = cityObj?.name || cityTrim;
+
+          let normalizedPrefix = '';
+          if (!isUnprefixedDefaultCity(resolvedCityName)) {
+            const rawPrefix =
+              (mappedCityId ? effectiveCityPrefixById[mappedCityId] : '') ||
+              cityObj?.code_prefix ||
+              cityPrefixInputs[resolvedCityName.trim().toLowerCase()] ||
+              '';
+            normalizedPrefix = normalizeCityCodePrefix(rawPrefix);
+          }
+
+          assignedCodeByRowId.set(row.row_id, allocateNextCode(normalizedPrefix));
+        }
+      }
 
       for (let i = 0; i < rowsToImport.length; i += batchSize) {
         const batchRows = rowsToImport.slice(i, i + batchSize);
@@ -821,8 +1171,8 @@ export default function VendorImportModal({
 
           const newVendorId = generateUuid();
           const cleanCode = (row.company_code || '').toString().trim();
-          const rawIdCode = (row.id_code || '').toString().trim();
-          const uniqueCompCode = cleanCode || (rawIdCode && rawIdCode !== '204857392' ? rawIdCode : `CC-${newVendorId.slice(-8)}`);
+          const assignedCode = assignedCodeByRowId.get(row.row_id) || '';
+          const uniqueCompCode = cleanCode || assignedCode || `CC-${newVendorId.slice(-8)}`;
 
           const finalVendor: Vendor = {
             id: newVendorId,
@@ -840,7 +1190,7 @@ export default function VendorImportModal({
             operator_id: mappedOperatorId,
             direction_id: mappedDirectionId,
             working_hours: '10:00 - 19:00',
-            status: 'Active',
+            status: row.status || 'Active',
             barrels_amount: 0,
             is_deleted: false,
             created_by: 'import',
@@ -1071,65 +1421,197 @@ export default function VendorImportModal({
           {step === 'resolve' && (
             <div className="space-y-5 animate-in fade-in duration-250">
               
-              {/* STAGE A: Cities, Districts, Directions, Warehouses Resolve Card */}
-              {(missingCities.length > 0 || missingDistricts.length > 0 || missingDirections.length > 0 || missingWarehouses.length > 0) ? (
+              {/* STAGE A: Cities, Prefixes, Districts, Directions, Warehouses Resolve Card */}
+              {(missingCities.length > 0 || citiesMissingPrefix.length > 0 || missingDistricts.length > 0 || missingDirections.length > 0 || missingWarehouses.length > 0) ? (() => {
+                const newCitiesNeedingPrefix = missingCities.filter(c => !isUnprefixedDefaultCity(c));
+                const newUnprefixedCities = missingCities.filter(c => isUnprefixedDefaultCity(c));
+                const hasCitiesNeedingPrefix = newCitiesNeedingPrefix.length > 0 || citiesMissingPrefix.length > 0;
+                const onlyPrefixStep =
+                  citiesMissingPrefix.length > 0 &&
+                  missingCities.length === 0 &&
+                  missingDistricts.length === 0 &&
+                  missingDirections.length === 0 &&
+                  missingWarehouses.length === 0;
+
+                return (
                 <div className="border border-amber-250 bg-amber-50 rounded-2xl p-4.5 space-y-4">
                   <div className="flex items-start gap-3">
-                    <MapPin className="text-amber-800 shrink-0 mt-0.5 animate-bounce" size={18} />
+                    <MapPin className="text-amber-800 shrink-0 mt-0.5" size={18} />
                     <div className="font-sans">
-                      <h4 className="font-extrabold text-xs text-amber-950">დამხმარე ჩანაწერების სინქრონიზაცია</h4>
-                      <p className="text-[11px] text-amber-800 mt-0.5">Excel-ში აღმოჩნდა ლოკაციები ან საწყობები, რომლებიც არ არსებობს საწყის მონაცემებში. გსურთ მათი ავტომატურად დამატება ბაზაში (created_by: "import")?</p>
+                      <h4 className="font-extrabold text-xs text-amber-950">
+                        {onlyPrefixStep
+                          ? 'ქალაქების კოდის პრეფიქსების შევსება'
+                          : 'დამხმარე ჩანაწერების სინქრონიზაცია'}
+                      </h4>
+                      <p className="text-[11px] text-amber-800 mt-0.5">
+                        {onlyPrefixStep
+                          ? 'Excel-ში აღმოჩენილ ქალაქებს ბაზაში არ აქვთ მითითებული კოდის პრეფიქსი. გთხოვთ მიუთითოთ პრეფიქსები თანმიმდევრული კოდების მისანიჭებლად.'
+                          : hasCitiesNeedingPrefix
+                          ? 'Excel-ში აღმოჩნდა ახალი ჩანაწერები ან ქალაქები კოდის პრეფიქსის გარეშე. მიუთითეთ ქალაქების პრეფიქსები და დაადასტურეთ სინქრონიზაცია.'
+                          : 'Excel-ში აღმოჩნდა ლოკაციები ან საწყობები, რომლებიც არ არსებობს საწყის მონაცემებში. გსურთ მათი ავტომატურად დამატება ბაზაში (created_by: "import")?'}
+                      </p>
                     </div>
                   </div>
 
-                  <div className="max-h-40 overflow-y-auto bg-white/75 rounded-xl p-3 border border-amber-100 space-y-2 text-[11px] font-sans">
-                    {missingCities.map(c => (
-                      <div key={c} className="flex items-center gap-1.5 text-amber-950 font-bold">
-                        <span className="w-1.5 h-1.5 bg-amber-500 rounded-full"></span>
-                        ქალაქი: <strong className="text-amber-900 bg-amber-100/50 px-1.5 py-0.5 rounded">{c}</strong>
+                  {prefixFormError && (
+                    <div className="flex items-start gap-2 bg-red-50 border border-red-200 text-red-800 rounded-xl px-3 py-2.5 text-[11px] font-semibold font-sans">
+                      <AlertCircle size={14} className="shrink-0 mt-0.5 text-red-600" />
+                      <span>{prefixFormError}</span>
+                    </div>
+                  )}
+
+                  {hasCitiesNeedingPrefix && (
+                    <div className="bg-white/90 rounded-xl p-3 border border-amber-200/80 space-y-2.5 font-sans">
+                      <div className="flex items-center justify-between border-b border-amber-100 pb-1.5">
+                        <span className="text-[11px] font-extrabold text-amber-950">
+                          ქალაქების კოდის პრეფიქსები
+                        </span>
+                        <span className="text-[10px] font-bold text-amber-700">
+                          სავალდებულო (მაგ: b → b-1, b-2...)
+                        </span>
                       </div>
-                    ))}
-                    {missingDistricts.map(d => (
-                      <div key={`${d.city}-${d.district}`} className="flex items-center gap-1.5 text-amber-950">
-                        <span className="w-1.5 h-1.5 bg-amber-500 rounded-full"></span>
-                        უბანი: <strong className="text-amber-900 bg-amber-100/50 px-1.5 py-0.5 rounded">{d.city} &gt; {d.district}</strong>
+                      <div className="max-h-48 overflow-y-auto space-y-2 pr-0.5">
+                        {newCitiesNeedingPrefix.map(cityName => {
+                          const key = cityName.trim().toLowerCase();
+                          const val = cityPrefixInputs[key] || '';
+                          const cleanPreview = cleanCityCodePrefix(val);
+                          return (
+                            <div
+                              key={`new-city-${key}`}
+                              className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 bg-amber-50/50 border border-amber-100 rounded-xl px-3 py-2"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="w-1.5 h-1.5 bg-amber-500 rounded-full shrink-0" />
+                                <span className="text-xs font-extrabold text-gray-900 truncate">{cityName}</span>
+                                <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded shrink-0">
+                                  ახალი ქალაქი
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <input
+                                  type="text"
+                                  value={val}
+                                  onChange={e => {
+                                    const nextVal = e.target.value.toLowerCase().replace(/[\s-]+/g, '');
+                                    setCityPrefixInputs(prev => ({ ...prev, [key]: nextVal }));
+                                    if (prefixFormError) setPrefixFormError(null);
+                                  }}
+                                  placeholder="მაგ: b"
+                                  maxLength={8}
+                                  className="w-24 px-2.5 py-1.5 bg-white border border-gray-300 focus:border-emerald-600 focus:outline-none rounded-lg text-xs font-mono font-bold text-gray-900"
+                                />
+                                <span className="text-[10px] font-mono text-gray-500 w-16 text-right">
+                                  {cleanPreview ? `${cleanPreview}-1` : '—'}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {citiesMissingPrefix.map(cityItem => {
+                          const key = cityItem.name.trim().toLowerCase();
+                          const val = cityPrefixInputs[key] || '';
+                          const cleanPreview = cleanCityCodePrefix(val);
+                          return (
+                            <div
+                              key={`existing-city-${cityItem.id}`}
+                              className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 bg-slate-50/80 border border-amber-100 rounded-xl px-3 py-2"
+                            >
+                              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                                <span className="w-1.5 h-1.5 bg-emerald-600 rounded-full shrink-0" />
+                                <span className="text-xs font-extrabold text-gray-900 truncate">{cityItem.name}</span>
+                                <span className="text-[10px] font-bold text-slate-600 bg-slate-200/70 px-1.5 py-0.5 rounded shrink-0">
+                                  პრეფიქსის გარეშე
+                                </span>
+                                {cityItem.inferredPrefix && (
+                                  <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded shrink-0">
+                                    ნაპოვნია ბაზაში: {cityItem.inferredPrefix}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <input
+                                  type="text"
+                                  value={val}
+                                  onChange={e => {
+                                    const nextVal = e.target.value.toLowerCase().replace(/[\s-]+/g, '');
+                                    setCityPrefixInputs(prev => ({ ...prev, [key]: nextVal }));
+                                    if (prefixFormError) setPrefixFormError(null);
+                                  }}
+                                  placeholder="მაგ: b"
+                                  maxLength={8}
+                                  className="w-24 px-2.5 py-1.5 bg-white border border-gray-300 focus:border-emerald-600 focus:outline-none rounded-lg text-xs font-mono font-bold text-gray-900"
+                                />
+                                <span className="text-[10px] font-mono text-gray-500 w-16 text-right">
+                                  {cleanPreview ? `${cleanPreview}-1` : '—'}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                    ))}
-                    {missingDirections.map(dir => (
-                      <div key={dir} className="flex items-center gap-1.5 text-amber-950">
-                        <span className="w-1.5 h-1.5 bg-blue-500 rounded-full"></span>
-                        მიმართულება: <strong className="text-amber-900 bg-amber-100/50 px-1.5 py-0.5 rounded">{dir}</strong>
-                      </div>
-                    ))}
-                    {missingWarehouses.map(wh => (
-                      <div key={wh} className="flex items-center gap-1.5 text-amber-950">
-                        <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full"></span>
-                        საწყობი: <strong className="text-amber-900 bg-amber-100/50 px-1.5 py-0.5 rounded">{wh}</strong>
-                      </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
+
+                  {(newUnprefixedCities.length > 0 || missingDistricts.length > 0 || missingDirections.length > 0 || missingWarehouses.length > 0) && (
+                    <div className="max-h-36 overflow-y-auto bg-white/75 rounded-xl p-3 border border-amber-100 space-y-2 text-[11px] font-sans">
+                      {newUnprefixedCities.map(c => (
+                        <div key={c} className="flex items-center gap-1.5 text-amber-950 font-bold">
+                          <span className="w-1.5 h-1.5 bg-amber-500 rounded-full"></span>
+                          ქალაქი: <strong className="text-amber-900 bg-amber-100/50 px-1.5 py-0.5 rounded">{c}</strong>
+                          <span className="text-[10px] font-medium text-gray-500">(პრეფიქსის გარეშე)</span>
+                        </div>
+                      ))}
+                      {missingDistricts.map(d => (
+                        <div key={`${d.city}-${d.district}`} className="flex items-center gap-1.5 text-amber-950">
+                          <span className="w-1.5 h-1.5 bg-amber-500 rounded-full"></span>
+                          უბანი: <strong className="text-amber-900 bg-amber-100/50 px-1.5 py-0.5 rounded">{d.city} &gt; {d.district}</strong>
+                        </div>
+                      ))}
+                      {missingDirections.map(dir => (
+                        <div key={dir} className="flex items-center gap-1.5 text-amber-950">
+                          <span className="w-1.5 h-1.5 bg-blue-500 rounded-full"></span>
+                          მიმართულება: <strong className="text-amber-900 bg-amber-100/50 px-1.5 py-0.5 rounded">{dir}</strong>
+                        </div>
+                      ))}
+                      {missingWarehouses.map(wh => (
+                        <div key={wh} className="flex items-center gap-1.5 text-amber-950">
+                          <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full"></span>
+                          საწყობი: <strong className="text-amber-900 bg-amber-100/50 px-1.5 py-0.5 rounded">{wh}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-end gap-3 select-none pt-1">
-                    <button 
-                      type="button"
-                      onClick={() => handleResolveAndProceedList(false)}
-                      className="px-4 py-1.5 bg-white border border-amber-200 hover:bg-amber-100 text-amber-950 rounded-xl text-[11.5px] font-bold"
-                    >
-                      ლინკის გარეშე იმპორტი
-                    </button>
+                    {!hasCitiesNeedingPrefix && (
+                      <button 
+                        type="button"
+                        onClick={() => handleResolveAndProceedList(false)}
+                        disabled={isValidatingPrefixes}
+                        className="px-4 py-1.5 bg-white border border-amber-200 hover:bg-amber-100 text-amber-950 rounded-xl text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        ლინკის გარეშე იმპორტი
+                      </button>
+                    )}
                     <button 
                       type="button"
                       onClick={() => handleResolveAndProceedList(true)}
-                      className="px-5 py-1.5 bg-amber-800 hover:bg-amber-900 active:bg-amber-950 text-white rounded-xl text-[11.5px] font-black transition"
+                      disabled={isValidatingPrefixes}
+                      className="px-5 py-1.5 bg-emerald-800 hover:bg-emerald-950 active:bg-emerald-900 disabled:opacity-60 text-white rounded-xl text-[11.5px] font-black transition inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      ავტო-შექმნა და გაგრძელება
+                      {isValidatingPrefixes && <Loader2 size={13} className="animate-spin" />}
+                      {onlyPrefixStep
+                        ? 'პრეფიქსების შენახვა და გაგრძელება'
+                        : 'ავტო-შექმნა და გაგრძელება'}
                     </button>
                   </div>
                 </div>
-              ) : null}
+                );
+              })() : null}
 
               {/* STAGE B: Managers creation */}
-              {missingCities.length === 0 && missingDistricts.length === 0 && missingDirections.length === 0 && missingWarehouses.length === 0 && missingManagers.length > 0 && currentManagerIdx < missingManagers.length ? (
+              {missingCities.length === 0 && citiesMissingPrefix.length === 0 && missingDistricts.length === 0 && missingDirections.length === 0 && missingWarehouses.length === 0 && missingManagers.length > 0 && currentManagerIdx < missingManagers.length ? (
                 <div className="border border-blue-200 bg-blue-50 rounded-2xl p-5 space-y-4 animate-in slide-in-from-bottom-2 duration-200">
                   <div className="flex items-start gap-3">
                     <Users className="text-blue-800 shrink-0 mt-0.5" size={18} />
@@ -1215,7 +1697,7 @@ export default function VendorImportModal({
               ) : null}
 
               {/* Bottom trigger fallback when managers list exhausts */}
-              {missingCities.length === 0 && missingDistricts.length === 0 && missingDirections.length === 0 && missingWarehouses.length === 0 && (missingManagers.length === 0 || currentManagerIdx >= missingManagers.length) && (
+              {missingCities.length === 0 && citiesMissingPrefix.length === 0 && missingDistricts.length === 0 && missingDirections.length === 0 && missingWarehouses.length === 0 && (missingManagers.length === 0 || currentManagerIdx >= missingManagers.length) && (
                 <div className="text-center py-6 space-y-4 font-sans animate-in zoom-in-95 duration-150">
                   <div className="w-12 h-12 bg-emerald-50 text-emerald-800 rounded-full flex items-center justify-center mx-auto">
                     <CheckCircle size={22} className="animate-bounce" />
@@ -1316,10 +1798,25 @@ export default function VendorImportModal({
               ) : (
                 <div className="border border-blue-100 bg-blue-50/70 rounded-2xl p-4 text-center space-y-1 text-blue-900">
                   <p className="text-xs font-bold">
-                    ბაზაში მატჩინგი არ მოიძებნა. სულ {rawRows.length} ახალი ჩანაწერი შეიქმნება.
+                    {rawRows.some(r => Boolean((r.company_code || '').toString().trim()))
+                      ? `ბაზაში მატჩინგი არ მოიძებნა. სულ ${rawRows.length} ახალი ჩანაწერი შეიქმნება.`
+                      : `სულ ${rawRows.length} ახალი ჩანაწერი შეიქმნება.`}
                   </p>
                 </div>
               )}
+
+              {(() => {
+                const autoCodeCount = nonMatchingRows.filter(r => !(r.company_code || '').toString().trim()).length;
+                if (autoCodeCount === 0) return null;
+                return (
+                  <div className="flex items-start gap-2.5 bg-emerald-50/70 border border-emerald-200/80 rounded-xl px-3.5 py-2.5 text-xs text-emerald-900">
+                    <Info size={15} className="shrink-0 mt-0.5 text-emerald-700" />
+                    <p className="font-semibold">
+                      {autoCodeCount} ახალ ჩანაწერს არ აქვს კოდი — იმპორტისას თითოეულს ქალაქის პრეფიქსის მიხედვით ავტომატურად მიენიჭება მომდევნო თავისუფალი კოდი.
+                    </p>
+                  </div>
+                );
+              })()}
 
               {/* Action Buttons */}
               <div className="flex items-center justify-between pt-2 border-t border-gray-100">

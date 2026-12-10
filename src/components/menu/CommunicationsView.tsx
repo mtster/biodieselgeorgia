@@ -61,12 +61,14 @@ export default function CommunicationsView({
   const canModify = currentEmployee?.role === 'admin' || currentEmployee?.permissions?.['communications']?.includes('modify');
   const canDelete = currentEmployee?.role === 'admin' || currentEmployee?.permissions?.['communications']?.includes('delete');
 
+  const [page, setPage] = useState(1);
   const {
     searchTerm,
     setSearchTerm,
     debouncedSearchTerm,
-    triggerImmediateSearch
-  } = useDebouncedSearch('', 350);
+    triggerImmediateSearch,
+    clearSearch
+  } = useDebouncedSearch('', 350, () => setPage(1));
   const [startDate, setStartDate] = useState(() => {
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
@@ -144,11 +146,10 @@ export default function CommunicationsView({
   const [userFilter, setUserFilter] = useState('');
   const [taskResponsibleFilter, setTaskResponsibleFilter] = useState('');
   const [taskStatusFilter, setTaskStatusFilter] = useState('');
-  const [page, setPage] = useState(1);
 
   React.useEffect(() => {
     setPage(1);
-  }, [debouncedSearchTerm, typeFilter, supplierFilter, userFilter, taskResponsibleFilter, taskStatusFilter, startDate, endDate]);
+  }, [typeFilter, supplierFilter, userFilter, taskResponsibleFilter, taskStatusFilter, startDate, endDate]);
 
   const commFilters = {
     searchTerm: debouncedSearchTerm,
@@ -161,10 +162,11 @@ export default function CommunicationsView({
     endDate
   };
 
-  const { data: paginatedData, isLoading: isCommsLoading } = usePaginatedCommunications(page, commFilters, currentEmployee);
+  const { data: paginatedData, isLoading: isCommsLoading, isFetching: isCommsFetching } = usePaginatedCommunications(page, commFilters, currentEmployee);
 
   const displayComms = paginatedData?.communications || [];
   const totalCommsCount = paginatedData?.totalCount || 0;
+  const isCommsSearching = isCommsFetching && Boolean(debouncedSearchTerm.trim());
 
   // Extra suppliers fetched on demand for vendors not present in suppliers prop
   const [extraSuppliers, setExtraSuppliers] = useState<Record<string, Vendor>>({});
@@ -571,6 +573,8 @@ export default function CommunicationsView({
             searchTerm={searchTerm}
             onSearchChange={setSearchTerm}
             onSearchSubmit={triggerImmediateSearch}
+            onClear={clearSearch}
+            isSearching={isCommsSearching}
             idPrefix="input-comm-search"
             searchPlaceholder={t("Search communications logs...")}
           />

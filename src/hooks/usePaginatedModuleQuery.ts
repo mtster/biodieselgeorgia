@@ -34,13 +34,9 @@ export function usePaginatedHistory(
       filters
     ),
     enabled: isAllowed && !!currentUser,
-    placeholderData: (previousData, previousQuery) => {
-      if (previousQuery && previousQuery.queryKey[2] === filterKey) {
-        return previousData;
-      }
-      return undefined;
-    },
-    staleTime: 1000 * 60 * 5,
+    placeholderData: (previousData) => previousData,
+    staleTime: 1000 * 60 * 15,
+    gcTime: 1000 * 60 * 30,
   });
 
   return query;
@@ -58,13 +54,9 @@ export function usePaginatedVendors(
     queryKey: ['vendors', page, filterKey],
     queryFn: () => getVendorsPaginated(12, (page - 1) * 12, filters),
     enabled: isAllowed && !!currentUser,
-    placeholderData: (previousData, previousQuery) => {
-      if (previousQuery && previousQuery.queryKey[2] === filterKey) {
-        return previousData;
-      }
-      return undefined;
-    },
-    staleTime: 1000 * 60 * 5,
+    placeholderData: (previousData) => previousData,
+    staleTime: 1000 * 60 * 15,
+    gcTime: 1000 * 60 * 30,
   });
 
   return query;
@@ -116,13 +108,9 @@ export function usePaginatedOrders(
     queryKey: ['orders', page, filterKey, currentUser?.role],
     queryFn: () => getOrdersPaginated(12, (page - 1) * 12, effectiveFilters, currentUser),
     enabled: isAllowed && !!currentUser,
-    placeholderData: (previousData, previousQuery) => {
-      if (previousQuery && previousQuery.queryKey[2] === filterKey) {
-        return previousData;
-      }
-      return undefined;
-    },
-    staleTime: 1000 * 60 * 5,
+    placeholderData: (previousData) => previousData,
+    staleTime: 1000 * 60 * 15,
+    gcTime: 1000 * 60 * 30,
   });
 
   return query;
@@ -140,13 +128,9 @@ export function usePaginatedCommunications(
     queryKey: ['communications', page, filterKey],
     queryFn: () => getCommunicationsPaginated(12, (page - 1) * 12, filters),
     enabled: isAllowed && !!currentUser,
-    placeholderData: (previousData, previousQuery) => {
-      if (previousQuery && previousQuery.queryKey[2] === filterKey) {
-        return previousData;
-      }
-      return undefined;
-    },
-    staleTime: 1000 * 60 * 5,
+    placeholderData: (previousData) => previousData,
+    staleTime: 1000 * 60 * 15,
+    gcTime: 1000 * 60 * 30,
   });
 
   return query;
@@ -163,13 +147,9 @@ export function usePaginatedContacts(
     queryKey: ['contacts', page, searchTerm],
     queryFn: () => getContactsPaginated(12, (page - 1) * 12, searchTerm),
     enabled: isAllowed && !!currentUser,
-    placeholderData: (previousData, previousQuery) => {
-      if (previousQuery && previousQuery.queryKey[2] === searchTerm) {
-        return previousData;
-      }
-      return undefined;
-    },
-    staleTime: 1000 * 60 * 5,
+    placeholderData: (previousData) => previousData,
+    staleTime: 1000 * 60 * 15,
+    gcTime: 1000 * 60 * 30,
   });
 
   return query;
@@ -186,13 +166,9 @@ export function usePaginatedUsers(
     queryKey: ['users', page, searchTerm],
     queryFn: () => getUsersPaginated(12, (page - 1) * 12, searchTerm),
     enabled: isAllowed && !!currentUser,
-    placeholderData: (previousData, previousQuery) => {
-      if (previousQuery && previousQuery.queryKey[2] === searchTerm) {
-        return previousData;
-      }
-      return undefined;
-    },
-    staleTime: 1000 * 60 * 5,
+    placeholderData: (previousData) => previousData,
+    staleTime: 1000 * 60 * 15,
+    gcTime: 1000 * 60 * 30,
   });
 
   return query;

@@ -1,12 +1,14 @@
 import React from 'react';
 import { City, District, Direction, User } from '../../types';
-import { Search } from 'lucide-react';
+import { Search, Loader2, X } from 'lucide-react';
 import { t } from '../../utils/lang';
 
 interface VendorsViewFiltersProps {
   searchTerm: string;
   setSearchTerm: (s: string) => void;
   triggerImmediateSearch: () => void;
+  clearSearch: () => void;
+  isSearching?: boolean;
   selectedCity: string;
   setSelectedCity: (c: string) => void;
   selectedDistrict: string;
@@ -30,6 +32,8 @@ export const VendorsViewFilters: React.FC<VendorsViewFiltersProps> = ({
   searchTerm,
   setSearchTerm,
   triggerImmediateSearch,
+  clearSearch,
+  isSearching = false,
   selectedCity,
   setSelectedCity,
   selectedDistrict,
@@ -62,17 +66,31 @@ export const VendorsViewFilters: React.FC<VendorsViewFiltersProps> = ({
           value={searchTerm}
           onChange={(e) => {
             setSearchTerm(e.target.value);
-            setPage(1);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
-              setPage(1);
               triggerImmediateSearch();
             }
           }}
-          className="w-full pl-9 pr-4 py-2 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 focus:bg-white rounded-xl text-xs focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500 focus:outline-none transition-all text-gray-900 font-sans"
+          className="w-full pl-9 pr-14 py-2 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 focus:bg-white rounded-xl text-xs focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500 focus:outline-none transition-all text-gray-900 font-sans"
         />
+        {(isSearching || searchTerm) && (
+          <div className="absolute inset-y-0 right-0 pr-3 flex items-center gap-1.5">
+            {isSearching && (
+              <Loader2 size={14} className="animate-spin text-emerald-700 shrink-0" />
+            )}
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={clearSearch}
+                className="text-gray-400 hover:text-gray-600 hover:bg-gray-200/60 rounded-full p-0.5 transition-colors focus:outline-none cursor-pointer shrink-0"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Filters displayed below search input */}

@@ -66,12 +66,14 @@ export default function ContactsView({
   const canModify = currentUser?.role === 'admin' || isOperator || currentUser?.permissions?.['contacts']?.includes('modify');
   const canDelete = currentUser?.role === 'admin' || isOperator || currentUser?.permissions?.['contacts']?.includes('delete');
 
+  const [page, setPage] = useState(1);
   const {
     searchTerm,
     setSearchTerm,
     debouncedSearchTerm,
-    triggerImmediateSearch
-  } = useDebouncedSearch('', 350);
+    triggerImmediateSearch,
+    clearSearch
+  } = useDebouncedSearch('', 350, () => setPage(1));
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedVendorForForm, setSelectedVendorForForm] = useState<Vendor | null>(null);
   const [isFormSaving, setIsFormSaving] = useState(false);
@@ -87,13 +89,9 @@ export default function ContactsView({
   const [contactPos, setContactPos] = useState<'director' | 'manager' | 'object_number' | 'accountant' | 'cook' | 'other'>('director');
   const [contactNote, setContactNote] = useState('');
   const [contactEmail, setContactEmail] = useState('');
-  const [page, setPage] = useState(1);
 
-  useEffect(() => {
-    setPage(1);
-  }, [debouncedSearchTerm]);
-
-  const { data: paginatedData, isLoading: isContactsLoading } = usePaginatedContacts(page, debouncedSearchTerm, currentUser);
+  const { data: paginatedData, isLoading: isContactsLoading, isFetching: isContactsFetching } = usePaginatedContacts(page, debouncedSearchTerm, currentUser);
+  const isContactsSearching = isContactsFetching && Boolean(debouncedSearchTerm.trim());
 
   const findSupplier = (vendorId?: string) => {
     if (!vendorId) return null;
@@ -422,6 +420,8 @@ export default function ContactsView({
             searchTerm={searchTerm}
             onSearchChange={setSearchTerm}
             onSearchSubmit={triggerImmediateSearch}
+            onClear={clearSearch}
+            isSearching={isContactsSearching}
             searchPlaceholder={t("Search contact name, phone or company...")}
           />
 

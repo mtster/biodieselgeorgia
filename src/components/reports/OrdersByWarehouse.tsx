@@ -39,6 +39,7 @@ export default function OrdersByWarehouse({
     searchTerm,
     setSearchTerm,
     debouncedSearchTerm,
+    triggerImmediateSearch,
     clearSearch
   } = useDebouncedSearch('', 300);
 
@@ -328,16 +329,21 @@ export default function OrdersByWarehouse({
                 placeholder="ძიება კომპანიით და რაოდენობით"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    triggerImmediateSearch();
+                  }
+                }}
                 className="w-full bg-transparent border-none outline-none focus:outline-none p-0 text-xs text-gray-900 font-sans"
               />
               {searchTerm && (
                 <button
                   type="button"
                   onClick={clearSearch}
-                  className="ml-2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer shrink-0"
-                  title={t("Clear")}
+                  className="ml-2 p-0.5 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200/60 transition-colors focus:outline-none cursor-pointer shrink-0"
                 >
-                  <X size={14} />
+                  <X size={13} />
                 </button>
               )}
             </div>

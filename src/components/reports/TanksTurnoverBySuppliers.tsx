@@ -5,7 +5,7 @@ import PageHeader from '../PageHeader';
 import CentralSearchBar, { SearchSuggestionItem } from '../CentralSearchBar';
 import PeriodFilter from '../PeriodFilter';
 import { t } from '../../utils/lang';
-import { useDebounce } from '../../hooks/useDebounce';
+import { useImmediateDebounce } from '../../hooks/useDebounce';
 import { getVendorsPaginated } from '../../services/vendorService';
 
 interface Props {
@@ -45,7 +45,7 @@ export default function TanksTurnoverBySuppliers({
   const [selectedDistrict, setSelectedDistrict] = useState('');
   const [selectedManager, setSelectedManager] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
-  const debouncedSearch = useDebounce(searchTerm, 250);
+  const [debouncedSearch, triggerImmediateSearch] = useImmediateDebounce(searchTerm, 250);
   const [remoteSuppliers, setRemoteSuppliers] = useState<Vendor[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -422,6 +422,12 @@ export default function TanksTurnoverBySuppliers({
                       setSelectedVendorObj(null);
                     }
                   }
+                }}
+                onSearchSubmit={triggerImmediateSearch}
+                onClear={() => {
+                  setSearchTerm('');
+                  setSelectedVendorId(null);
+                  setSelectedVendorObj(null);
                 }}
                 suggestions={searchSuggestions}
                 isSearching={isSearching}
