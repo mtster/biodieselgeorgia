@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { User } from '../../types';
-import { LogIn, Leaf, Loader2 } from 'lucide-react';
+import { LogIn, Loader2 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../../lib/db';
 import { t } from '../../utils/lang';
 import { FormInput } from '../FormInput';
@@ -178,7 +178,7 @@ export default function LoginView({ users, onLoginSuccess }: Props) {
   };
 
   return (
-    <div className="min-h-screen min-h-[100dvh] flex items-center justify-center p-4 pt-[calc(1.5rem+env(safe-area-inset-top,0px))] pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))] bg-gray-50 bg-radial-gradient" id="login-view-panel">
+    <div className="min-h-screen min-h-[100dvh] flex items-center justify-center p-4 pt-[calc(1.5rem+env(safe-area-inset-top,0px))] pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))] bg-gray-50 bg-radial-gradient animate-in fade-in duration-300" id="login-view-panel">
       
       <div className="bg-white rounded-3xl max-w-md w-full p-8 border border-gray-100 shadow-xl space-y-6 relative overflow-hidden">
         
@@ -186,9 +186,14 @@ export default function LoginView({ users, onLoginSuccess }: Props) {
         <div className="absolute inset-0 bg-gradient-to-tr from-emerald-50/20 via-transparent to-transparent pointer-events-none"></div>
 
         <div className="text-center space-y-2.5 relative z-10">
-          <div className="bg-emerald-800 text-white p-3 rounded-2xl w-fit mx-auto shadow-md">
-            <Leaf size={28} className={loading ? 'animate-spin' : ''} />
-          </div>
+          <img
+            src="/icon-512.png"
+            alt={t("Biodiesel Georgia")}
+            className={`w-20 h-20 mx-auto object-contain rounded-full shadow-md select-none transition-all duration-300 ${
+              loading ? 'scale-95 opacity-90' : ''
+            }`}
+            draggable={false}
+          />
           <div>
             <span className="text-sm md:text-base font-black tracking-widest text-emerald-800 uppercase font-sans block mt-1">
               {t("Biodiesel Georgia")}

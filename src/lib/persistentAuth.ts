@@ -401,6 +401,8 @@ export async function clearPersistentAuth(): Promise<void> {
   saveCachedUser(null);
   persistentAuthStorage.removeItem(KEY_CREDENTIALS);
   persistentAuthStorage.removeItem(KEY_CACHED_USER);
-  await idbDel(KEY_CREDENTIALS);
-  await idbDel(KEY_CACHED_USER);
+  await Promise.all([
+    idbDel(KEY_CREDENTIALS),
+    idbDel(KEY_CACHED_USER),
+  ]);
 }

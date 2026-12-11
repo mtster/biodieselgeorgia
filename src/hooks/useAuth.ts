@@ -19,8 +19,10 @@ export function useAuth() {
   // Initialize with cached user so Home Screen PWA loads instantly without login screen flash
   const [currentUser, setCurrentUserState] = useState<User | null>(() => getCachedUser());
   const [isLoadingAuth, setIsLoadingAuth] = useState(() => !getCachedUser());
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const currentUserRef = useRef<User | null>(currentUser);
   const syncPromiseRef = useRef<Promise<void> | null>(null);
+  const isLoggingOutRef = useRef(false);
 
   const setCurrentUser = (user: User | null) => {
     currentUserRef.current = user;
@@ -221,7 +223,7 @@ export function useAuth() {
         if (event === 'SIGNED_IN' && session?.user) {
           await syncUserFromSession(session);
         } else if (event === 'SIGNED_OUT') {
-          if (isExplicitlyLoggedOut()) {
+          if (isExplicitlyLoggedOut() && !isLoggingOutRef.current) {
             setCurrentUser(null);
           }
         } else if (event === 'TOKEN_REFRESHED' && session?.user) {
@@ -304,22 +306,33 @@ export function useAuth() {
   }, [currentUser?.id]);
 
   const handleLogOut = async () => {
-    // Explicit user sign-out: clear all durable storage and credentials
-    await clearPersistentAuth();
-    if (isSupabaseConfigured && supabase) {
-      try {
-        await supabase.auth.signOut();
-      } catch (err) {
-        console.error('Supabase sign-out failed:', err);
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
+    setIsLoggingOut(true);
+    try {
+      // Run durable local/IDB cleanup and remote Supabase sign-out in parallel so we finish as fast as possible
+      // while strictly waiting for real sign-out completion before leaving the authenticated UI.
+      const tasks: Promise<any>[] = [clearPersistentAuth()];
+      if (isSupabaseConfigured && supabase) {
+        tasks.push(
+          supabase.auth.signOut().catch((err) => {
+            console.error('Supabase sign-out failed:', err);
+          })
+        );
       }
+      await Promise.all(tasks);
+      setCurrentUser(null);
+    } finally {
+      isLoggingOutRef.current = false;
+      setIsLoggingOut(false);
     }
-    setCurrentUser(null);
   };
 
   return {
     currentUser,
     setCurrentUser,
     isLoadingAuth,
+    isLoggingOut,
     handleLogOut
   };
 }

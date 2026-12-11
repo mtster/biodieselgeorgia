@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Leaf, LayoutDashboard, BarChart3, Building2, MessageSquare, 
-  ShoppingBag, Users, FileText, Globe, History, Settings, LogOut, X, Menu,
+  ShoppingBag, Users, FileText, Globe, History, Settings, LogOut, Loader2, X, Menu,
   ChevronDown, ChevronRight, Truck, Route, BookOpen
 } from 'lucide-react';
 import { User } from '../../types';
@@ -15,6 +15,7 @@ interface SidebarProps {
   mobileMenuOpen: boolean;
   setMobileMenuOpen: (open: boolean) => void;
   onLogOut: () => void;
+  isLoggingOut?: boolean;
 }
 
 function getUserRoleLabel(role?: string): string {
@@ -53,7 +54,8 @@ export default function Sidebar({
   setActiveTab,
   mobileMenuOpen,
   setMobileMenuOpen,
-  onLogOut
+  onLogOut,
+  isLoggingOut = false
 }: SidebarProps) {
   
   const [settingsOpen, setSettingsOpen] = useState(
@@ -208,11 +210,16 @@ export default function Sidebar({
           </div>
           <button 
             onClick={onLogOut}
+            disabled={isLoggingOut}
             title={t("Log Out")}
             type="button"
-            className="p-2 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-xl transition shrink-0 cursor-pointer"
+            className="p-2 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-xl transition shrink-0 cursor-pointer disabled:cursor-wait disabled:text-emerald-400"
           >
-            <LogOut size={16} />
+            {isLoggingOut ? (
+              <Loader2 size={16} className="animate-spin text-emerald-400" />
+            ) : (
+              <LogOut size={16} />
+            )}
           </button>
         </div>
       </div>

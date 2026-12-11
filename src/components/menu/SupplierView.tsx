@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { User, Order, Warehouse, OrderStatus } from '../../types';
 import { t, formatDate } from '../../utils/lang';
-import { LogOut, Plus, ChevronLeft } from 'lucide-react';
+import { LogOut, Loader2, Plus, ChevronLeft } from 'lucide-react';
 import CentralSearchBar from '../CentralSearchBar';
 import PeriodFilter from '../PeriodFilter';
 import { StandardTable } from '../StandardTable';
@@ -13,6 +13,7 @@ interface SupplierViewProps {
   warehouses: Warehouse[];
   onSaveOrder: (order: Order) => void;
   onLogOut: () => void;
+  isLoggingOut?: boolean;
 }
 
 export default function SupplierView({
@@ -20,7 +21,8 @@ export default function SupplierView({
   orders,
   warehouses,
   onSaveOrder,
-  onLogOut
+  onLogOut,
+  isLoggingOut = false
 }: SupplierViewProps) {
   const now = new Date();
   const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -266,10 +268,11 @@ export default function SupplierView({
               <div className="border-t border-slate-100"></div>
               <button
                 onClick={onLogOut}
+                disabled={isLoggingOut}
                 type="button"
-                className="w-full py-2 bg-slate-50 hover:bg-red-50 hover:text-red-600 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 transition flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-2 bg-slate-50 hover:bg-red-50 hover:text-red-600 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70 disabled:cursor-wait"
               >
-                <LogOut size={14} />
+                {isLoggingOut ? <Loader2 size={14} className="animate-spin text-emerald-700" /> : <LogOut size={14} />}
                 გამოსვლა
               </button>
             </div>

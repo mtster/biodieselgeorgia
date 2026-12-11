@@ -79,6 +79,7 @@ export default function App() {
     handleDeleteWarehouse,
     handleLogOut,
     isLoadingAuth,
+    isLoggingOut,
     errorModal,
     setErrorModal
   } = useAppData();
@@ -129,37 +130,54 @@ export default function App() {
     );
   }
 
+  const signOutVeil = (
+    <div
+      aria-hidden="true"
+      className={`fixed inset-0 z-[9999] bg-slate-950/18 backdrop-blur-[2px] transition-opacity duration-250 ease-out ${
+        isLoggingOut ? 'opacity-100 pointer-events-auto cursor-wait' : 'opacity-0 pointer-events-none'
+      }`}
+    />
+  );
+
   // If role is 'driver' or 'driver_assistant', route them to the mobile logistics interface
   if (currentUser.role === 'driver' || currentUser.role === 'driver_assistant') {
     return (
-      <MobileLogisticsView 
-        currentUser={currentUser}
-        orders={orders}
-        suppliers={vendors}
-        warehouses={warehouses}
-        employees={users}
-        trucks={trucks}
-        onSaveOrder={handleOrderSave}
-        onLogOut={handleLogOut}
-      />
+      <>
+        <MobileLogisticsView 
+          currentUser={currentUser}
+          orders={orders}
+          suppliers={vendors}
+          warehouses={warehouses}
+          employees={users}
+          trucks={trucks}
+          onSaveOrder={handleOrderSave}
+          onLogOut={handleLogOut}
+        />
+        {signOutVeil}
+      </>
     );
   }
 
   // If role is 'vendor', route them to the supplier dashboard interface
   if (currentUser.role === 'vendor') {
     return (
-      <SupplierView 
-        currentUser={currentUser}
-        orders={orders}
-        warehouses={warehouses}
-        onSaveOrder={handleOrderSave}
-        onLogOut={handleLogOut}
-      />
+      <>
+        <SupplierView 
+          currentUser={currentUser}
+          orders={orders}
+          warehouses={warehouses}
+          onSaveOrder={handleOrderSave}
+          onLogOut={handleLogOut}
+          isLoggingOut={isLoggingOut}
+        />
+        {signOutVeil}
+      </>
     );
   }
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-gray-750 flex flex-col md:flex-row font-sans">
+      {signOutVeil}
       
       <div className={`${mobileMenuOpen ? 'block' : 'hidden md:block'} z-[60] fixed inset-0 md:relative md:inset-auto`}>
         <Sidebar
@@ -169,6 +187,7 @@ export default function App() {
           mobileMenuOpen={mobileMenuOpen}
           setMobileMenuOpen={setMobileMenuOpen}
           onLogOut={handleLogOut}
+          isLoggingOut={isLoggingOut}
         />
       </div>
 

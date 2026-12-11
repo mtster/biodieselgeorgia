@@ -4,7 +4,7 @@ import { useAppDataFetch } from './appData/useAppDataFetch';
 import { useAppDataMutations } from './appData/useAppDataMutations';
 
 export function useAppData() {
-  const { currentUser, setCurrentUser, isLoadingAuth, handleLogOut } = useAuth();
+  const { currentUser, setCurrentUser, isLoadingAuth, isLoggingOut, handleLogOut } = useAuth();
 
   const [deleteAlertMessage, setDeleteAlertMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<string>('dashboard');
@@ -141,6 +141,7 @@ export function useAppData() {
     handleRevertChange,
     handleLogOut,
     isLoadingAuth,
+    isLoggingOut,
     errorModal,
     setErrorModal
   };
