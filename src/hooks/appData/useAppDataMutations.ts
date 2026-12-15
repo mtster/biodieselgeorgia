@@ -19,6 +19,7 @@ import {
 import type { SaveVendorOptions } from '../../services/vendorService';
 import type { SaveOrderOptions } from '../../services/orderService';
 import type { SaveCommunicationOptions } from '../../services/communicationService';
+import { saveSupplierOrder } from '../../services/roleDataService';
 
 interface UseAppDataMutationsParams {
   currentUser: User | null;
@@ -143,7 +144,13 @@ export function useAppDataMutations({
 
   const handleOrderSave = async (ord: Order, saveOptions?: SaveOrderOptions) => {
     try {
-      const saved = await saveOrder(ord, currentUser?.name || 'System', currentUser?.id, saveOptions);
+      let saved: Order | null = null;
+      if (currentUser?.role === 'vendor') {
+        saved = await saveSupplierOrder(ord);
+      }
+      if (!saved) {
+        saved = await saveOrder(ord, currentUser?.name || 'System', currentUser?.id, saveOptions);
+      }
       setOrders(prev => {
         const exists = prev.some(o => o.id === saved.id);
         return exists ? prev.map(o => o.id === saved.id ? saved : o) : [saved, ...prev];

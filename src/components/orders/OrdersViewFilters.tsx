@@ -4,6 +4,7 @@ import CentralSearchBar from '../CentralSearchBar';
 import PeriodFilter from '../PeriodFilter';
 import { t } from '../../utils/lang';
 import { KEY_CITIES, KEY_DISTRICTS, getLocal } from '../../services/localStorage';
+import { filterDirectionsByCity } from '../../services/lookupService';
 
 interface OrdersViewFiltersProps {
   searchTerm: string;
@@ -134,6 +135,7 @@ export const OrdersViewFilters: React.FC<OrdersViewFiltersProps> = ({
             onChange={(e) => {
               setSelectedCity(e.target.value);
               setSelectedDistrict('');
+              setSelectedDirection('');
               setPage(1);
             }}
             className="block w-full py-2.5 pl-3 pr-8 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none cursor-pointer text-gray-900 appearance-none font-sans"
@@ -187,7 +189,7 @@ export const OrdersViewFilters: React.FC<OrdersViewFiltersProps> = ({
             className="block w-full py-2.5 pl-3 pr-8 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none cursor-pointer text-gray-900 appearance-none font-sans"
           >
             <option value="">{t("All Directions")}</option>
-            {directions.map(dir => (
+            {filterDirectionsByCity(directions, selectedCity, effectiveCities).map(dir => (
               <option key={dir.id} value={dir.id}>{dir.name}</option>
             ))}
           </select>

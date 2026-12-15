@@ -49,7 +49,8 @@ export function checkCityDeletion(
   name: string,
   vendors: Vendor[],
   trucks: Truck[] = [],
-  districts: District[] = []
+  districts: District[] = [],
+  directions: Direction[] = []
 ): string | null {
   const activeVendors = vendors.filter(v => !v.is_deleted);
   if (activeVendors.some(v => v.city === id || v.city === name)) {
@@ -62,6 +63,10 @@ export function checkCityDeletion(
   const activeDistricts = districts.filter(d => !d.is_deleted);
   if (activeDistricts.some(d => d.city_id === id)) {
     return `ვერ წაიშლება ქალაქი "${name}", რადგან მასში არსებობს რაიონები.`;
+  }
+  const activeDirections = directions.filter(d => !d.is_deleted);
+  if (activeDirections.some(d => d.city_id === id || d.city_id === name)) {
+    return `ვერ წაიშლება ქალაქი "${name}", რადგან მასზე მიბმულია მიმართულებები.`;
   }
   return null;
 }
@@ -82,8 +87,13 @@ export function checkDirectionDeletion(
   id: string,
   name: string,
   trucks: Truck[] = [],
-  orders: Order[] = []
+  orders: Order[] = [],
+  vendors: Vendor[] = []
 ): string | null {
+  const activeVendors = vendors.filter(v => !v.is_deleted);
+  if (activeVendors.some(v => v.direction_id === id)) {
+    return `ვერ წაიშლება მიმართულება "${name}", რადგან ის დაკავშირებულია მომწოდებელთან.`;
+  }
   const activeTrucks = trucks.filter(t => !t.is_deleted);
   if (activeTrucks.some(t => t.direction_id === id)) {
     return `ვერ წაიშლება მიმართულება "${name}", რადგან ის დაკავშირებულია ტრანსპორტთან.`;

@@ -2,6 +2,7 @@ import React from 'react';
 import { Vendor, City, District, Direction } from '../../types';
 import { t } from '../../utils/lang';
 import { FormInput, FormSelect } from '../FormInput';
+import { filterDirectionsByCity } from '../../services/lookupService';
 
 interface Props {
   editingVendor: Vendor;
@@ -35,11 +36,17 @@ export default function VendorLocationFormFields({
           onChange={(e) => {
             const cityId = e.target.value;
             const filtered = districts.filter(d => d.city_id === cityId);
-            setEditingVendor(prev => prev ? {
-              ...prev,
-              city: cityId,
-              district: filtered[0]?.id || ''
-            } : null);
+            const nextDirections = filterDirectionsByCity(directions, cityId, cities);
+            setEditingVendor(prev => {
+              if (!prev) return null;
+              const keepDirection = prev.direction_id && nextDirections.some(d => d.id === prev.direction_id);
+              return {
+                ...prev,
+                city: cityId,
+                district: filtered[0]?.id || '',
+                direction_id: keepDirection ? prev.direction_id : ''
+              };
+            });
             if (fieldErrors.city) setFieldErrors(prev => ({ ...prev, city: '' }));
           }}
           error={fieldErrors.city}
@@ -90,7 +97,7 @@ export default function VendorLocationFormFields({
           error={fieldErrors.direction_id}
         >
           <option value="">{t("აირჩიეთ მიმართულება") || "აირჩიეთ მიმართულება"}</option>
-          {directions.map(d => (
+          {filterDirectionsByCity(directions, editingVendor.city, cities, editingVendor.direction_id).map(d => (
             <option key={d.id} value={d.id}>{d.name}</option>
           ))}
         </FormSelect>

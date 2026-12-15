@@ -1,19 +1,20 @@
-import React, { useState } from 'react';
-import { Direction } from '../../types';
-import { Plus, Route } from 'lucide-react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+import { City, Direction, User, Vendor } from '../../types';
+import { Plus, Route, MapPin, ChevronDown, Check } from 'lucide-react';
 import { FormInput } from '../FormInput';
 import PageHeader from '../PageHeader';
 import ConfirmDeleteModal from '../ConfirmDeleteModal';
 import FormModal from '../FormModal';
 import { t } from '../../utils/lang';
-
-import { User } from '../../types';
-
 import { checkDirectionDeletion } from '../../utils/deletionValidation';
+import { resolveCityName, resolveCityId } from '../../services/lookupService';
 
 interface Props {
   currentUser?: User;
   directions: Direction[];
+  cities?: City[];
+  vendors?: Vendor[];
   trucks?: any[];
   orders?: any[];
   onSaveDirection: (d: Direction) => void;
@@ -22,8 +23,12 @@ interface Props {
   onBack: () => void;
 }
 
+const UNASSIGNED_CITY_FILTER = '__unassigned__';
+
 export default function DirectionsSettingView({
   directions,
+  cities = [],
+  vendors = [],
   trucks = [],
   orders = [],
   onSaveDirection,
@@ -35,40 +40,158 @@ export default function DirectionsSettingView({
   const canAddDirection = currentUser?.role === 'admin' || currentUser?.permissions?.['directions']?.includes('add');
   const canDeleteDirection = currentUser?.role === 'admin' || currentUser?.permissions?.['directions']?.includes('delete');
 
+  const [selectedCityFilter, setSelectedCityFilter] = useState<string>('');
   const [selectedDirection, setSelectedDirection] = useState<Direction | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [directionNameInput, setDirectionNameInput] = useState('');
   const [directionNameError, setDirectionNameError] = useState('');
-  
+  const [directionCityIdInput, setDirectionCityIdInput] = useState('');
+  const [directionCityError, setDirectionCityError] = useState('');
+
+  // Custom downward-opening City dropdown state
+  const [isCityDropdownOpen, setIsCityDropdownOpen] = useState(false);
+  const [cityMenuPos, setCityMenuPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+  const cityTriggerRef = useRef<HTMLButtonElement>(null);
+  const cityMenuRef = useRef<HTMLDivElement>(null);
+
   // Custom Confirmation Dialog Overlay State
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
   const [directionToDelete, setDirectionToDelete] = useState<{ id: string; name: string } | null>(null);
 
-  const activeDirections = directions.filter(d => !d.is_deleted);
+  const activeCities = useMemo(
+    () => cities.filter(c => !c.is_deleted).sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+    [cities]
+  );
+
+  const activeDirections = useMemo(
+    () => directions.filter(d => !d.is_deleted),
+    [directions]
+  );
+
+  const unassignedCount = useMemo(
+    () => activeDirections.filter(d => !d.city_id).length,
+    [activeDirections]
+  );
+
+  const countByCityId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const d of activeDirections) {
+      if (!d.city_id) continue;
+      const cid = resolveCityId(d.city_id, activeCities);
+      map.set(cid, (map.get(cid) || 0) + 1);
+    }
+    return map;
+  }, [activeDirections, activeCities]);
+
+  const filteredDirections = useMemo(() => {
+    if (!selectedCityFilter) return activeDirections;
+    if (selectedCityFilter === UNASSIGNED_CITY_FILTER) {
+      return activeDirections.filter(d => !d.city_id);
+    }
+    return activeDirections.filter(d => d.city_id && resolveCityId(d.city_id, activeCities) === selectedCityFilter);
+  }, [activeDirections, activeCities, selectedCityFilter]);
+
+  const updateCityMenuPosition = useCallback(() => {
+    const trigger = cityTriggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const availableBelow = window.innerHeight - rect.bottom - 16;
+    setCityMenuPos({
+      top: rect.bottom + 6,
+      left: rect.left,
+      width: rect.width,
+      maxHeight: Math.min(240, Math.max(120, availableBelow))
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isCityDropdownOpen) return;
+    updateCityMenuPosition();
+
+    const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        cityTriggerRef.current &&
+        !cityTriggerRef.current.contains(target) &&
+        cityMenuRef.current &&
+        !cityMenuRef.current.contains(target)
+      ) {
+        setIsCityDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsCityDropdownOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', updateCityMenuPosition);
+    window.addEventListener('scroll', updateCityMenuPosition, true);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', updateCityMenuPosition);
+      window.removeEventListener('scroll', updateCityMenuPosition, true);
+    };
+  }, [isCityDropdownOpen, updateCityMenuPosition]);
+
+  useEffect(() => {
+    if (!isModalOpen) {
+      setIsCityDropdownOpen(false);
+    }
+  }, [isModalOpen]);
 
   const handleOpenDirection = (dir: Direction | null) => {
     setSelectedDirection(dir);
     setDirectionNameInput(dir ? dir.name : '');
     setDirectionNameError('');
+    const initialCityId = dir
+      ? (dir.city_id ? resolveCityId(dir.city_id, activeCities) : '')
+      : (selectedCityFilter && selectedCityFilter !== UNASSIGNED_CITY_FILTER ? selectedCityFilter : '');
+    setDirectionCityIdInput(initialCityId);
+    setDirectionCityError('');
+    setIsCityDropdownOpen(false);
     setShowConfirmDelete(false);
     setIsModalOpen(true);
   };
 
   const handleSave = () => {
     const trimmedName = directionNameInput.trim();
+    const trimmedCityId = directionCityIdInput.trim();
+
+    let hasError = false;
+    if (!trimmedCityId) {
+      setDirectionCityError('ქალაქი სავალდებულოა.');
+      hasError = true;
+    } else {
+      setDirectionCityError('');
+    }
     if (!trimmedName) {
       setDirectionNameError('მიმართულება სავალდებულოა.');
-      return;
+      hasError = true;
+    } else {
+      setDirectionNameError('');
     }
-    setDirectionNameError('');
-    if (selectedDirection && trimmedName === (selectedDirection.name || '').trim()) {
+    if (hasError) return;
+
+    const prevCityId = selectedDirection?.city_id ? resolveCityId(selectedDirection.city_id, activeCities) : '';
+    if (
+      selectedDirection &&
+      trimmedName === (selectedDirection.name || '').trim() &&
+      trimmedCityId === prevCityId
+    ) {
       setIsModalOpen(false);
       setSelectedDirection(null);
       return;
     }
+
     onSaveDirection({
+      ...(selectedDirection || {}),
       id: selectedDirection ? selectedDirection.id : '',
-      name: trimmedName
+      name: trimmedName,
+      city_id: trimmedCityId
     });
     setIsModalOpen(false);
     setSelectedDirection(null);
@@ -76,7 +199,7 @@ export default function DirectionsSettingView({
 
   const triggerDeleteDirection = () => {
     if (selectedDirection) {
-      const errorMsg = checkDirectionDeletion(selectedDirection.id, selectedDirection.name, trucks, orders);
+      const errorMsg = checkDirectionDeletion(selectedDirection.id, selectedDirection.name, trucks, orders, vendors);
       if (errorMsg) {
         if (setDeleteAlertMessage) setDeleteAlertMessage(errorMsg);
         return;
@@ -96,14 +219,48 @@ export default function DirectionsSettingView({
     }
   };
 
+  const selectedCityName = directionCityIdInput
+    ? resolveCityName(directionCityIdInput, activeCities)
+    : '';
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200 text-left">
       {/* 1. STANDARDIZED PAGE HEADER */}
       <PageHeader title={t("Directions")} />
 
+      {/* City Filter Bar */}
+      <div className="flex flex-wrap items-center gap-4 w-full select-none font-sans">
+        <div className="relative w-full sm:w-auto min-w-[200px]">
+          <span className="absolute -top-1.5 left-3 px-1 text-[9px] font-bold text-gray-400 bg-[#f8fafc] select-none z-10 text-left font-sans uppercase tracking-wider">
+            {t("City")}
+          </span>
+          <select
+            value={selectedCityFilter}
+            onChange={(e) => setSelectedCityFilter(e.target.value)}
+            className="block w-full py-2.5 pl-3 pr-8 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none cursor-pointer text-gray-900 appearance-none font-sans"
+          >
+            <option value="">{t("All Cities")} ({activeDirections.length})</option>
+            {activeCities.map(c => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({countByCityId.get(c.id) || 0})
+              </option>
+            ))}
+            {unassignedCount > 0 && (
+              <option value={UNASSIGNED_CITY_FILTER}>
+                ქალაქის გარეშე ({unassignedCount})
+              </option>
+            )}
+          </select>
+          <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none text-gray-400 text-[9px]">
+            ▼
+          </div>
+        </div>
+      </div>
+
       {/* Grid of Directions including the "+ Add New Window" */}
       <div className="grid grid-cols-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 w-full">
-        {activeDirections.map((dir) => {
+        {filteredDirections.map((dir) => {
+          const cityLabel = dir.city_id ? resolveCityName(dir.city_id, activeCities) : '';
           return (
             <button
               key={dir.id}
@@ -120,6 +277,12 @@ export default function DirectionsSettingView({
                     {dir.name}
                   </h4>
                 </div>
+              </div>
+              <div className="pt-2 flex items-center gap-1.5 text-[11px] font-sans">
+                <MapPin size={12} className={cityLabel ? 'text-emerald-700 shrink-0' : 'text-amber-500 shrink-0'} />
+                <span className={cityLabel ? 'text-gray-500 font-semibold truncate' : 'text-amber-600 font-semibold truncate'}>
+                  {cityLabel || 'ქალაქი არ არის მითითებული'}
+                </span>
               </div>
             </button>
           );
@@ -155,6 +318,51 @@ export default function DirectionsSettingView({
         saveLabel={t("Save Changes")}
       >
         <div className="space-y-5">
+          {/* Bound City custom downward-opening dropdown */}
+          <div className="relative">
+            <span
+              className={`absolute -top-1.5 left-3 px-1 text-[10px] font-bold select-none z-10 text-left transition-all font-sans bg-white ${
+                directionCityError ? 'text-red-500' : 'text-gray-400'
+              }`}
+            >
+              {`${t("City")} *`}
+            </span>
+            <button
+              ref={cityTriggerRef}
+              type="button"
+              onClick={() => {
+                if (!isCityDropdownOpen) {
+                  updateCityMenuPosition();
+                }
+                setIsCityDropdownOpen(prev => !prev);
+              }}
+              aria-haspopup="listbox"
+              aria-expanded={isCityDropdownOpen}
+              className={`flex items-center justify-between w-full px-3.5 py-4 md:py-3 text-xs border rounded-xl focus:outline-none transition-all cursor-pointer text-left font-sans ${
+                directionCityError
+                  ? 'border-red-500 bg-red-50/10 focus:ring-1 focus:ring-red-500 text-red-900'
+                  : isCityDropdownOpen
+                    ? 'border-emerald-600 ring-1 ring-emerald-600 bg-white text-gray-900'
+                    : 'border-transparent bg-gray-50 hover:bg-gray-100/80 focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 text-gray-900'
+              }`}
+            >
+              <span className={`truncate ${selectedCityName ? 'text-gray-900 font-medium' : 'text-gray-400'}`}>
+                {selectedCityName || t("Select a City")}
+              </span>
+              <ChevronDown
+                size={15}
+                className={`text-gray-400 shrink-0 ml-2 transition-transform duration-150 ${
+                  isCityDropdownOpen ? 'rotate-180 text-emerald-700' : ''
+                }`}
+              />
+            </button>
+            {directionCityError && (
+              <p className="text-[10px] text-red-500 font-bold mt-1 text-left select-none animate-in fade-in duration-100">
+                {directionCityError}
+              </p>
+            )}
+          </div>
+
           {/* Direction Name Form field */}
           <FormInput
             label={`${t("Direction")} *`}
@@ -169,6 +377,58 @@ export default function DirectionsSettingView({
           />
         </div>
       </FormModal>
+
+      {/* Portaled downward-opening City dropdown menu (never clipped by modal) */}
+      {isModalOpen &&
+        isCityDropdownOpen &&
+        cityMenuPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={cityMenuRef}
+            role="listbox"
+            style={{
+              position: 'fixed',
+              top: `${cityMenuPos.top}px`,
+              left: `${cityMenuPos.left}px`,
+              width: `${cityMenuPos.width}px`,
+              maxHeight: `${cityMenuPos.maxHeight}px`
+            }}
+            className="z-[130] overflow-y-auto bg-white border border-gray-200 rounded-xl shadow-xl py-1.5 divide-y divide-gray-50 animate-in fade-in slide-in-from-top-1 duration-100 font-sans text-left"
+          >
+            {activeCities.length === 0 ? (
+              <div className="px-3.5 py-2.5 text-xs text-gray-400 text-center">
+                ქალაქები არ მოიძებნა
+              </div>
+            ) : (
+              activeCities.map(city => {
+                const isSelected = city.id === directionCityIdInput;
+                return (
+                  <button
+                    key={city.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onClick={() => {
+                      setDirectionCityIdInput(city.id);
+                      if (directionCityError) setDirectionCityError('');
+                      setIsCityDropdownOpen(false);
+                    }}
+                    className={`w-full px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer text-left ${
+                      isSelected
+                        ? 'bg-emerald-50 text-emerald-900 font-bold'
+                        : 'text-gray-700 hover:bg-slate-50 font-medium'
+                    }`}
+                  >
+                    <span className="truncate">{city.name}</span>
+                    {isSelected && <Check size={14} className="text-emerald-700 shrink-0" />}
+                  </button>
+                );
+              })
+            )}
+          </div>,
+          document.body
+        )}
 
       {/* Standardized Confirmation Overlay for Deleting Directions */}
       <ConfirmDeleteModal

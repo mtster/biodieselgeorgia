@@ -451,6 +451,56 @@ export function resolveDistrictName(districtIdOrName?: string, districtsList?: D
   return isRawId(val) ? '' : val;
 }
 
+export function resolveCityId(cityIdOrName?: string | null, citiesList?: City[]): string {
+  if (!cityIdOrName || !cityIdOrName.trim()) return '';
+  const val = cityIdOrName.trim();
+  const valLower = val.toLowerCase();
+  let list = citiesList;
+  if (!list || list.length === 0) {
+    list = appCache.get<City[]>('cities_cache') || getLocal<City[]>(KEY_CITIES, DEFAULT_CITIES);
+  }
+  const matched = list.find(
+    c =>
+      c &&
+      !c.is_deleted &&
+      (c.id === val ||
+        String(c.id).toLowerCase() === valLower ||
+        (c.name || '').trim().toLowerCase() === valLower)
+  );
+  return matched ? matched.id : val;
+}
+
+/**
+ * Returns active directions filtered by city when a city is selected (supports either city ID or city name).
+ * When no city is selected, returns all active directions.
+ * Optionally preserves `includeDirectionId` so editing a legacy record with a mismatched/unbound direction does not blank its current value.
+ */
+export function filterDirectionsByCity(
+  directions: Direction[],
+  cityIdOrName?: string | null,
+  citiesList?: City[],
+  includeDirectionId?: string | null
+): Direction[] {
+  const active = directions.filter(d => d && !d.is_deleted);
+  if (!cityIdOrName || !cityIdOrName.trim()) {
+    return active;
+  }
+  const resolvedCityId = resolveCityId(cityIdOrName, citiesList);
+  const resolvedLower = resolvedCityId.toLowerCase();
+  const rawLower = cityIdOrName.trim().toLowerCase();
+
+  return active.filter(d => {
+    if (includeDirectionId && d.id === includeDirectionId) return true;
+    if (!d.city_id) return false;
+    const dirCity = String(d.city_id).trim();
+    return (
+      dirCity === resolvedCityId ||
+      dirCity.toLowerCase() === resolvedLower ||
+      dirCity.toLowerCase() === rawLower
+    );
+  });
+}
+
 const cleanUserUuid = (val: string | null | undefined): string | null => {
   if (!val) return null;
   if (val === 'import') return 'import';
@@ -946,9 +996,10 @@ export async function saveDirection(
 ): Promise<Direction> {
   const isNew = !dir.id;
   const createdBy = cleanUserUuid(isNew ? (currentUserId || dir.created_by) : (dir.created_by || currentUserId));
-  const finalDir = {
+  const finalDir: Direction = {
     ...dir,
     id: isNew ? 'dir-' + Math.random().toString(36).substring(2, 9) : dir.id,
+    city_id: dir.city_id ? String(dir.city_id).trim() : null,
     created_by: createdBy || dir.created_by
   };
 
@@ -960,7 +1011,7 @@ export async function saveDirection(
       prevRow = cachedMatch;
     } else if (isSupabaseConfigured && supabase) {
       try {
-        const { data } = await supabase.from('directions').select('name').eq('id', finalDir.id).maybeSingle();
+        const { data } = await supabase.from('directions').select('name, city_id').eq('id', finalDir.id).maybeSingle();
         prevRow = data || null;
       } catch {
         prevRow = null;
@@ -1007,7 +1058,7 @@ export async function saveDirection(
   } else {
     setLocal(KEY_DIRECTIONS, list.map(item => item.id === finalDir.id ? finalDir : item));
     if (!options?.skipAudit) {
-      const diffs = diffAuditFields(prevRow, finalDir, ['name']);
+      const diffs = diffAuditFields(prevRow, finalDir, ['name', 'city_id']);
       if (diffs) {
         logAuditEvent({
           entityType: 'direction',

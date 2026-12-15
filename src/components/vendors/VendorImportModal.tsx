@@ -706,17 +706,30 @@ export default function VendorImportModal({
           setLocalDistricts(prev => [...prev, ...newDistrictsList]);
         }
 
-        // Directions
+        // Directions (bound to inferred city from matching import rows)
         const newDirectionsList: Direction[] = [];
         for (const dirName of missingDirections) {
+          const dirTrim = dirName.trim();
+          const dirLower = dirTrim.toLowerCase();
+          const matchingRow = rawRows.find(
+            row => (row.direction || '').toString().trim().toLowerCase() === dirLower && (row.city || '').toString().trim()
+          );
+          const matchingCityRaw = (matchingRow?.city || '').toString().trim();
+          const cityId = matchingCityRaw
+            ? (resolvedCityIds[matchingCityRaw.toLowerCase()] || resolvedCityIds[matchingCityRaw] || '')
+            : '';
           const savedDir = await saveDirection({
             id: '',
-            name: dirName,
+            city_id: cityId || null,
+            name: dirTrim,
             created_by: 'import',
             is_deleted: false
           }, 'import', currentUser?.id, { skipAudit: true });
-          resolvedDirectionIds[dirName.trim().toLowerCase()] = savedDir.id;
-          resolvedDirectionIds[dirName.trim()] = savedDir.id;
+          if (cityId) {
+            resolvedDirectionIds[`${cityId}::${dirLower}`] = savedDir.id;
+          }
+          resolvedDirectionIds[dirLower] = savedDir.id;
+          resolvedDirectionIds[dirTrim] = savedDir.id;
           newDirectionsList.push(savedDir);
         }
         if (newDirectionsList.length > 0) {
@@ -869,6 +882,7 @@ export default function VendorImportModal({
       const knownDirections = [...localDirections];
       knownDirections.forEach(dir => {
         const lower = dir.name.trim().toLowerCase();
+        if (dir.city_id) effectiveDirectionMap[`${dir.city_id}::${lower}`] = dir.id;
         if (!effectiveDirectionMap[lower]) effectiveDirectionMap[lower] = dir.id;
         if (!effectiveDirectionMap[dir.name.trim()]) effectiveDirectionMap[dir.name.trim()] = dir.id;
       });
@@ -935,14 +949,31 @@ export default function VendorImportModal({
         const rawDir = (r.direction || '').toString().trim();
         if (rawDir) {
           const dirLower = rawDir.toLowerCase();
-          let resolvedDirId = effectiveDirectionMap[dirLower] || effectiveDirectionMap[rawDir] || '';
+          const scopedDirKey = resolvedCId ? `${resolvedCId}::${dirLower}` : '';
+          let resolvedDirId = (scopedDirKey ? effectiveDirectionMap[scopedDirKey] : '') || '';
           if (!resolvedDirId) {
-            const savedDir = await saveDirection({ id: '', name: rawDir, created_by: 'import', is_deleted: false }, 'import', currentUser?.id, { skipAudit: true });
-            resolvedDirId = savedDir.id;
-            effectiveDirectionMap[dirLower] = savedDir.id;
-            effectiveDirectionMap[rawDir] = savedDir.id;
-            knownDirections.push(savedDir);
-            createdDirectionsBatch.push(savedDir);
+            const existingDir = knownDirections.find(d =>
+              d.name.trim().toLowerCase() === dirLower && (!resolvedCId || !d.city_id || d.city_id === resolvedCId)
+            );
+            if (existingDir) {
+              resolvedDirId = existingDir.id;
+            } else {
+              const savedDir = await saveDirection({
+                id: '',
+                city_id: resolvedCId || null,
+                name: rawDir,
+                created_by: 'import',
+                is_deleted: false
+              }, 'import', currentUser?.id, { skipAudit: true });
+              resolvedDirId = savedDir.id;
+              knownDirections.push(savedDir);
+              createdDirectionsBatch.push(savedDir);
+            }
+          }
+          if (resolvedDirId) {
+            if (scopedDirKey) effectiveDirectionMap[scopedDirKey] = resolvedDirId;
+            if (!effectiveDirectionMap[dirLower]) effectiveDirectionMap[dirLower] = resolvedDirId;
+            if (!effectiveDirectionMap[rawDir]) effectiveDirectionMap[rawDir] = resolvedDirId;
           }
         }
       }
@@ -1145,8 +1176,9 @@ export default function VendorImportModal({
             : '';
 
           const dirTrim = (row.direction || '').toString().trim();
+          const dirLower = dirTrim.toLowerCase();
           const mappedDirectionId = dirTrim
-            ? (effectiveDirectionMap[dirTrim.toLowerCase()] || effectiveDirectionMap[dirTrim] || null)
+            ? ((mappedCityId ? effectiveDirectionMap[`${mappedCityId}::${dirLower}`] : '') || effectiveDirectionMap[dirLower] || effectiveDirectionMap[dirTrim] || null)
             : null;
           
           const mappedWarehouseId = warehouseResolutionMap[(row.warehouse || '').trim().toLowerCase()] || warehouseResolutionMap[(row.warehouse || '').trim()] || (localWarehouses[0]?.id || '');

@@ -124,7 +124,22 @@ export default function LoginView({ users, onLoginSuccess }: Props) {
               setLoading(false);
               return;
             }
-            onLoginSuccess(decodeProfile(dbUser));
+            const decodedUser = decodeProfile(dbUser);
+            const metaVendorId =
+              data.user.app_metadata?.vendor_id ||
+              data.user.user_metadata?.vendor_id ||
+              data.user.user_metadata?.edit_permissions?.vendor_id;
+            const metaWarehouseId =
+              data.user.app_metadata?.warehouse_id ||
+              data.user.user_metadata?.warehouse_id ||
+              data.user.user_metadata?.edit_permissions?.warehouse_id;
+            if (!decodedUser.vendor_id && metaVendorId) {
+              decodedUser.vendor_id = metaVendorId;
+            }
+            if (!decodedUser.warehouse_id && metaWarehouseId) {
+              decodedUser.warehouse_id = metaWarehouseId;
+            }
+            onLoginSuccess(decodedUser);
           } else {
             // Setup a fallback User object for vehicle account or user without profile
             const metadataRole = data.user.app_metadata?.role || data.user.user_metadata?.role;
@@ -141,13 +156,22 @@ export default function LoginView({ users, onLoginSuccess }: Props) {
               permissions: data.user.app_metadata?.permissions || data.user.user_metadata?.permissions || {},
               is_blocked: false,
               created_at: data.user.created_at || new Date().toISOString(),
-              warehouse_id: data.user.user_metadata?.warehouse_id || undefined,
-              vendor_id: data.user.user_metadata?.vendor_id || undefined
+              warehouse_id:
+                data.user.app_metadata?.warehouse_id ||
+                data.user.user_metadata?.warehouse_id ||
+                data.user.user_metadata?.edit_permissions?.warehouse_id ||
+                undefined,
+              vendor_id:
+                data.user.app_metadata?.vendor_id ||
+                data.user.user_metadata?.vendor_id ||
+                data.user.user_metadata?.edit_permissions?.vendor_id ||
+                undefined
             };
 
-            // Vehicle accounts must NOT be added to profiles table!
+            // Vehicle and vendor accounts must NOT be added to profiles table
             if (metadataRole !== 'vendor' && !isVehicle) {
-              await supabase.from('profiles').insert([newUser]);
+              const { vendor_id: _unusedVendorId, ...profileToInsert } = newUser;
+              await supabase.from('profiles').insert([profileToInsert]);
             }
             onLoginSuccess(newUser);
           }
@@ -213,7 +237,7 @@ export default function LoginView({ users, onLoginSuccess }: Props) {
             id="input-login-email"
             label={t("Email or Username")}
             type="text"
-            placeholder="user@biodiesel.ge or username"
+            placeholder="user@biodiesel.ge ან username"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             disabled={loading}

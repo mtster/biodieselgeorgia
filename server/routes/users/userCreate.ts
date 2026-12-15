@@ -71,7 +71,6 @@ export async function handleCreateUser(req: Request, res: Response) {
         phone: (phone && String(phone).trim()) || "",
         role: assignedRole,
         permissions: perms,
-        vendor_id: vendor_id || null,
         is_blocked: is_blocked ?? false,
         email: cleanEmail ? cleanEmail : null
       };
@@ -123,7 +122,6 @@ export async function handleCreateUser(req: Request, res: Response) {
         phone: cleanPhone,
         role: assignedRole,
         permissions: {},
-        vendor_id: null,
         is_blocked: is_blocked ?? false,
         is_deleted: false,
         email: cleanEmail ? cleanEmail : null
@@ -187,7 +185,6 @@ export async function handleCreateUser(req: Request, res: Response) {
         phone: cleanPhone,
         role: assignedRole,
         permissions: perms,
-        vendor_id: vendor_id || null,
         is_blocked: is_blocked ?? false,
         is_deleted: false
       };

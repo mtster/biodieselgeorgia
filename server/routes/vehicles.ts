@@ -49,9 +49,9 @@ export async function handleVehicleAccountCreation(req: express.Request, res: ex
       return res.status(401).json({ error: "Unauthorized: Invalid session token" });
     }
 
-    const userRole = user.app_metadata?.role || user.user_metadata?.role;
-    const userPerms = user.app_metadata?.permissions || user.user_metadata?.permissions || {};
-    const userPrivs = user.app_metadata?.privileges || user.user_metadata?.privileges || {};
+    const userRole = user.app_metadata?.role;
+    const userPerms = user.app_metadata?.permissions || {};
+    const userPrivs = user.app_metadata?.privileges || {};
 
     // 1. Admin role has ultimate permissions unconditionally
     let isRequesterAuthorized = userRole === "admin";
@@ -367,9 +367,9 @@ router.post(["/api/delete-vehicle-account", "/delete-vehicle-account"], async (r
       return res.status(401).json({ error: "Unauthorized: Invalid session token" });
     }
 
-    const delUserRole = user.app_metadata?.role || user.user_metadata?.role;
-    const delUserPerms = user.app_metadata?.permissions || user.user_metadata?.permissions || {};
-    const delUserPrivs = user.app_metadata?.privileges || user.user_metadata?.privileges || {};
+    const delUserRole = user.app_metadata?.role;
+    const delUserPerms = user.app_metadata?.permissions || {};
+    const delUserPrivs = user.app_metadata?.privileges || {};
 
     let isDelAuthorized = delUserRole === "admin";
 

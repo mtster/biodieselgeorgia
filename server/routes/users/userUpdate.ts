@@ -73,7 +73,6 @@ export async function handleUpdateUser(req: Request, res: Response) {
       phone: (phone && String(phone).trim()) || "",
       role: assignedRole,
       permissions: perms,
-      vendor_id: vendor_id || null,
       is_blocked: is_blocked ?? false,
       email: cleanEmail ? cleanEmail : null
     };

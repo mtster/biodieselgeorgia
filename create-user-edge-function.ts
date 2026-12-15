@@ -53,8 +53,8 @@ serve(async (req) => {
       })
     }
 
-    // Check caller attributes in user_metadata or Profiles table
-    let isAuthorized = requester.app_metadata?.role === 'admin' || requester.user_metadata?.role === 'admin';
+    // Check caller attributes in verified app_metadata or Profiles table
+    let isAuthorized = requester.app_metadata?.role === 'admin';
     if (!isAuthorized) {
       const { data: profile } = await supabaseAdmin
         .from('profiles')
@@ -130,7 +130,6 @@ serve(async (req) => {
           phone: cleanPhone,
           role: assignedRole,
           permissions: {},
-          vendor_id: null,
           is_blocked: is_blocked ?? false,
           is_deleted: false,
           email: cleanEmail
@@ -201,7 +200,6 @@ serve(async (req) => {
         phone: cleanPhone,
         role: assignedRole,
         permissions: perms,
-        vendor_id,
         is_deleted: false,
         is_blocked: is_blocked ?? false,
         created_at: new Date().toISOString()
@@ -288,7 +286,6 @@ serve(async (req) => {
         phone: (phone && String(phone).trim()) || "",
         role: assignedRole,
         permissions: perms,
-        vendor_id: vendor_id || null,
         is_blocked: is_blocked ?? false
       }
       if (cleanEmail) {
@@ -329,7 +326,7 @@ serve(async (req) => {
         .eq('id', id)
         .maybeSingle();
 
-      const isRequesterAdmin = requester.user_metadata?.role === 'admin' || (
+      const isRequesterAdmin = requester.app_metadata?.role === 'admin' || (
         await supabaseAdmin.from('profiles').select('role').eq('id', requester.id).maybeSingle()
       ).data?.role === 'admin';
 

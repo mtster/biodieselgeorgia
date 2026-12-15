@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { User, Order, Warehouse, OrderStatus } from '../../types';
+import { User, Vendor, Order, Warehouse } from '../../types';
 import { t, formatDate } from '../../utils/lang';
 import { LogOut, Loader2, Plus, ChevronLeft } from 'lucide-react';
 import CentralSearchBar from '../CentralSearchBar';
@@ -9,8 +9,10 @@ import { FormInput, FormSelect } from '../FormInput';
 
 interface SupplierViewProps {
   currentUser: User;
+  vendor?: Vendor | null;
   orders: Order[];
   warehouses: Warehouse[];
+  isLoading?: boolean;
   onSaveOrder: (order: Order) => void;
   onLogOut: () => void;
   isLoggingOut?: boolean;
@@ -18,27 +20,20 @@ interface SupplierViewProps {
 
 export default function SupplierView({
   currentUser,
+  vendor = null,
   orders,
   warehouses,
+  isLoading = false,
   onSaveOrder,
   onLogOut,
   isLoggingOut = false
 }: SupplierViewProps) {
-  const now = new Date();
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-
-  const formatDateString = (date: Date) => {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
+  const effectiveVendorId = (vendor?.id || currentUser.vendor_id || '').trim();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [startDate, setStartDate] = useState(formatDateString(startOfMonth));
-  const [endDate, setEndDate] = useState(formatDateString(endOfMonth));
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
 
   // Editing state
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
@@ -87,28 +82,48 @@ export default function SupplierView({
     return () => document.removeEventListener('mousedown', clickOutside);
   }, []);
 
-  // Filter supplier orders
-  const supplierOrders = orders.filter(order => {
-    // Only show orders belonging to the logged in supplier
-    if (order.vendor_id !== currentUser.vendor_id) return false;
-    if (order.is_deleted) return false;
-
-    // Search term filter on document number
-    if (searchTerm) {
-      const doc = order.doc_number.toLowerCase();
-      const s = searchTerm.toLowerCase();
-      if (!doc.includes(s)) return false;
+  const getOrderCalendarDate = (dateVal?: string | null): string => {
+    if (!dateVal) return '';
+    if (typeof dateVal === 'string' && !dateVal.includes('Z') && !dateVal.includes('+') && !/-\d\d:\d\d$/.test(dateVal)) {
+      return dateVal.split('T')[0];
     }
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return String(dateVal).split('T')[0];
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
 
-    // Status filter
-    if (statusFilter && order.status !== statusFilter) return false;
+  // Filter supplier orders
+  const supplierOrders = orders
+    .filter(order => {
+      // Only show orders belonging to the logged in supplier
+      if (effectiveVendorId && (order.vendor_id || '').trim().toLowerCase() !== effectiveVendorId.toLowerCase()) {
+        return false;
+      }
+      if (order.is_deleted) return false;
 
-    // Period filter
-    if (startDate && order.order_date < startDate) return false;
-    if (endDate && order.order_date > endDate) return false;
+      // Search term filter on document number
+      if (searchTerm.trim()) {
+        const doc = (order.doc_number || '').toLowerCase();
+        const s = searchTerm.trim().toLowerCase();
+        if (!doc.includes(s)) return false;
+      }
 
-    return true;
-  });
+      // Status filter
+      if (statusFilter && order.status !== statusFilter) return false;
+
+      // Period filter (normalize ISO timestamps so orders on endDate are never excluded)
+      if (startDate || endDate) {
+        const orderDateStr = getOrderCalendarDate(order.order_date);
+        if (startDate && (!orderDateStr || orderDateStr < startDate)) return false;
+        if (endDate && (!orderDateStr || orderDateStr > endDate)) return false;
+      }
+
+      return true;
+    })
+    .sort((a, b) => (b.order_date || '').localeCompare(a.order_date || ''));
 
   // Table Columns Setup
   const columns = [
@@ -189,8 +204,8 @@ export default function SupplierView({
       order_date: new Date().toISOString().split('T')[0],
       doc_number: 'DOC-' + Math.floor(100000 + Math.random() * 900000),
       status: 'registered',
-      vendor_id: currentUser.vendor_id || '',
-      warehouse_id: warehouses[0]?.id || '',
+      vendor_id: effectiveVendorId,
+      warehouse_id: vendor?.warehouse_id || warehouses[0]?.id || '',
       operator_id: currentUser.id,
       qty_requested: undefined as any,
       tanks_to_leave: undefined as any,
@@ -227,8 +242,8 @@ export default function SupplierView({
     const savedOrder: Order = {
       ...editingOrder,
       order_date: updatedDate,
-      vendor_id: currentUser.vendor_id || '',
-      warehouse_id: editingOrder.warehouse_id || warehouses[0]?.id || '',
+      vendor_id: effectiveVendorId || editingOrder.vendor_id || '',
+      warehouse_id: editingOrder.warehouse_id || vendor?.warehouse_id || warehouses[0]?.id || '',
       qty_requested: editingOrder.qty_requested || 0,
       tanks_to_leave: editingOrder.tanks_to_leave || 0,
       tanks_to_bring: editingOrder.tanks_to_bring || 0,
@@ -423,6 +438,7 @@ export default function SupplierView({
                     <CentralSearchBar
                       searchTerm={searchTerm}
                       onSearchChange={setSearchTerm}
+                      onClear={() => setSearchTerm('')}
                       searchPlaceholder="ძებნა დოკუმენტის კოდით..."
                       filters={[
                         {
@@ -448,6 +464,7 @@ export default function SupplierView({
               <StandardTable
                 data={supplierOrders}
                 columns={columns}
+                isLoading={isLoading}
                 onRowClick={(item) => {
                   setEditingOrder({ ...item });
                   setFieldErrors({});

@@ -19,7 +19,7 @@ export async function handleDeleteUser(req: Request, res: Response) {
       return res.status(401).json({ error: "Unauthorized: Invalid session token" });
     }
 
-    let isRequesterAdmin = user.app_metadata?.role === "admin" || user.user_metadata?.role === "admin";
+    let isRequesterAdmin = user.app_metadata?.role === "admin";
     if (!isRequesterAdmin) {
       const { data: requesterProfile, error: profileErr } = await supabaseAdmin
         .from("profiles")

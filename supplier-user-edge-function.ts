@@ -69,10 +69,10 @@ Deno.serve(async (req) => {
       })
     }
 
-    const requesterRole = requester.app_metadata?.role || requester.user_metadata?.role;
+    const requesterRole = requester.app_metadata?.role;
     let isAuthorized = requesterRole === 'admin' || requesterRole === 'purchasing_head' || requesterRole === 'manager';
 
-    const reqPerms = requester.app_metadata?.permissions || requester.user_metadata?.permissions || {};
+    const reqPerms = requester.app_metadata?.permissions || {};
     if (
       (Array.isArray(reqPerms.suppliers) && (reqPerms.suppliers.includes('modify') || reqPerms.suppliers.includes('add'))) ||
       (Array.isArray(reqPerms.users) && (reqPerms.users.includes('modify') || reqPerms.users.includes('add')))
@@ -157,7 +157,7 @@ Deno.serve(async (req) => {
       const updatePayload: any = {
         email,
         email_confirm: true,
-        app_metadata: { role: 'vendor' },
+        app_metadata: { role: 'vendor', vendor_id },
         user_metadata: {
           role: 'vendor',
           vendor_id,
@@ -183,7 +183,7 @@ Deno.serve(async (req) => {
         email,
         password: cleanPassword,
         email_confirm: true,
-        app_metadata: { role: 'vendor' },
+        app_metadata: { role: 'vendor', vendor_id },
         user_metadata: {
           role: 'vendor',
           vendor_id,

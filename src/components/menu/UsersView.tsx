@@ -1,14 +1,14 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import { t } from '../../utils/lang';
-import { User, UserRole, Warehouse } from '../../types';
-import { Plus, Search, Trash2, Edit2, ShieldAlert, X, Loader2 } from 'lucide-react';
+import { User, Warehouse } from '../../types';
+import { Plus, Loader2 } from 'lucide-react';
 import PageHeader from '../PageHeader';
 import ConfirmDeleteModal from '../ConfirmDeleteModal';
 import DeleteButton from '../DeleteButton';
-import AddButton from '../AddButton';
+import CentralSearchBar from '../CentralSearchBar';
 import { StandardTable, ColumnConfig } from '../StandardTable';
 import { usePaginatedUsers } from '../../hooks/usePaginatedModuleQuery';
-import { useDebounce, useDebouncedSearch } from '../../hooks/useDebounce';
+import { useDebouncedSearch } from '../../hooks/useDebounce';
 
 import UserForm from '../users/UserForm';
 
@@ -32,23 +32,30 @@ export default function UsersView({ users, currentUser, warehouses, suppliers = 
   const canModify = currentUser?.role === 'admin' || currentUser?.permissions?.['users']?.includes('modify');
   const canDelete = currentUser?.role === 'admin' || currentUser?.permissions?.['users']?.includes('delete');
 
+  const [page, setPage] = useState(1);
+  const [selectedRole, setSelectedRole] = useState('');
   const {
     searchTerm,
     setSearchTerm,
     debouncedSearchTerm,
-    triggerImmediateSearch
-  } = useDebouncedSearch('', 350);
-  const [page, setPage] = useState(1);
+    triggerImmediateSearch,
+    clearSearch
+  } = useDebouncedSearch('', 350, () => setPage(1));
 
-  useEffect(() => {
-    setPage(1);
-  }, [debouncedSearchTerm]);
+  const {
+    data: paginatedData,
+    isLoading: isUsersLoading,
+    isFetching: isUsersFetching
+  } = usePaginatedUsers(
+    page,
+    { searchTerm: debouncedSearchTerm, role: selectedRole },
+    currentUser
+  );
 
-  const { data: paginatedData, isLoading: isUsersLoading } = usePaginatedUsers(page, debouncedSearchTerm, currentUser);
-
+  const isUsersSearching = isUsersFetching && Boolean(debouncedSearchTerm.trim());
   const displayUsers = paginatedData?.users || [];
   const totalUsersCount = paginatedData?.totalCount || 0;
-  
+
   // States
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -61,14 +68,14 @@ export default function UsersView({ users, currentUser, warehouses, suppliers = 
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [deleteConfirmName, setDeleteConfirmName] = useState<string | null>(null);
 
-  // Privileges choices
-  const availablePrivileges = [
-    'All', 
-    'User Management', 
-    'Orders', 
-    'Assigned Tasks Only', 
-    'Analytics',
-    'Reports'
+  const roleFilterOptions = [
+    { value: 'admin', label: t('Admin') },
+    { value: 'purchasing_head', label: t('Purchasing Group Leader') },
+    { value: 'purchasing_manager', label: t('Purchasing Manager') },
+    { value: 'operator', label: t('Operator') },
+    { value: 'logistics_manager', label: t('Logistics Manager') },
+    { value: 'driver', label: t('Logistics/Driver') },
+    { value: 'driver_assistant', label: t('Driver Assistant') }
   ];
 
   const scrollMainToTop = () => {
@@ -97,7 +104,7 @@ export default function UsersView({ users, currentUser, warehouses, suppliers = 
     scrollMainToTop();
   };
 
-  const startEdit = (usr: User, readOnly = false) => {
+  const startEdit = (usr: User) => {
     setEditingUser(usr);
     setIsNew(false);
     scrollMainToTop();
@@ -115,12 +122,6 @@ export default function UsersView({ users, currentUser, warehouses, suppliers = 
       setIsSaving(false);
     }
   };
-
-  const filtered = users.filter(usr => {
-    return usr.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-           usr.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-           usr.personal_id.includes(searchTerm);
-  });
 
   const askDelete = (id: string, name: string) => {
     const targetUser = displayUsers.find(u => u.id === id) || users.find(u => u.id === id) || (editingUser?.id === id ? editingUser : undefined);
@@ -269,6 +270,29 @@ export default function UsersView({ users, currentUser, warehouses, suppliers = 
         />
       ) : (
         <div className="space-y-6">
+          {/* Role Dropdown Filter + Search Bar */}
+          <CentralSearchBar
+            idPrefix="users-search"
+            searchTerm={searchTerm}
+            onSearchChange={setSearchTerm}
+            onSearchSubmit={triggerImmediateSearch}
+            onClear={clearSearch}
+            isSearching={isUsersSearching}
+            searchPlaceholder="ძებნა სახელით, პირადი ნომრით ან ტელეფონით..."
+            filters={[
+              {
+                label: 'თანამდებობა',
+                value: selectedRole,
+                onChange: (val) => {
+                  setSelectedRole(val);
+                  setPage(1);
+                },
+                placeholder: 'ყველა თანამდებობა',
+                minWidth: '210px',
+                options: roleFilterOptions
+              }
+            ]}
+          />
 
           {/* List display */}
           <StandardTable
@@ -279,6 +303,7 @@ export default function UsersView({ users, currentUser, warehouses, suppliers = 
             page={page}
             onPageChange={setPage}
             isLoading={isUsersLoading}
+            isSearching={isUsersSearching}
           />
         </div>
       )}

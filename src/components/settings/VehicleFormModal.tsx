@@ -5,6 +5,7 @@ import FormModal from '../FormModal';
 import { t } from '../../utils/lang';
 import { findDeletedVehicle } from '../../services/vehicleService';
 import VehicleRecoverModal from './VehicleRecoverModal';
+import { filterDirectionsByCity } from '../../services/lookupService';
 
 interface VehicleFormModalProps {
   isOpen: boolean;
@@ -310,7 +311,16 @@ export default function VehicleFormModal({
           <FormSelect
             label={t("City / Region")}
             value={tCity}
-            onChange={(e) => setTCity(e.target.value)}
+            onChange={(e) => {
+              const nextCity = e.target.value;
+              setTCity(nextCity);
+              if (tDirectionId) {
+                const nextDirs = filterDirectionsByCity(directions, nextCity, cities);
+                if (!nextDirs.some(d => d.id === tDirectionId)) {
+                  setTDirectionId('');
+                }
+              }
+            }}
           >
             <option value="">{t("Select a City")}</option>
             {cities.map(city => (
@@ -335,7 +345,7 @@ export default function VehicleFormModal({
             onChange={(e) => setTDirectionId(e.target.value)}
           >
             <option value="">{t("Select a Direction")}</option>
-            {directions.map(dir => (
+            {filterDirectionsByCity(directions, tCity, cities, tDirectionId).map(dir => (
               <option key={dir.id} value={dir.id}>{dir.name}</option>
             ))}
           </FormSelect>

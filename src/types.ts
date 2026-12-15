@@ -181,6 +181,7 @@ export type Vehicle = Truck;
 
 export interface Direction {
   id: string;
+  city_id?: string | null;    // ქალაქის რეფერენსი
   name: string;
   created_by?: string;
   is_deleted?: boolean;

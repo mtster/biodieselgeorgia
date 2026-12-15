@@ -164,8 +164,10 @@ export default function App() {
       <>
         <SupplierView 
           currentUser={currentUser}
+          vendor={vendors[0] || null}
           orders={orders}
           warehouses={warehouses}
+          isLoading={isLoading}
           onSaveOrder={handleOrderSave}
           onLogOut={handleLogOut}
           isLoggingOut={isLoggingOut}
@@ -402,6 +404,7 @@ export default function App() {
               <CitiesSettingView currentUser={currentUser} 
                 cities={cities}
                 districts={districts}
+                directions={directions}
                 vendors={vendors}
                 trucks={trucks}
                 onSaveCity={handleSaveCity}
@@ -416,6 +419,8 @@ export default function App() {
             {activeTab === 'directions' && (
               <DirectionsSettingView currentUser={currentUser} 
                 directions={directions}
+                cities={cities}
+                vendors={vendors}
                 trucks={trucks}
                 orders={orders}
                 onSaveDirection={handleSaveDirection}

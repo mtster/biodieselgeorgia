@@ -157,14 +157,15 @@ export function usePaginatedContacts(
 
 export function usePaginatedUsers(
   page: number,
-  searchTerm: string,
+  filters: string | { searchTerm?: string; role?: string },
   currentUser: User | null
 ) {
   const isAllowed = hasModuleViewPermission(currentUser, 'users') && currentUser?.role !== 'driver' && currentUser?.role !== 'driver_assistant' && currentUser?.role !== 'vendor';
+  const filterKey = typeof filters === 'string' ? filters : JSON.stringify(filters);
 
   const query = useQuery({
-    queryKey: ['users', page, searchTerm],
-    queryFn: () => getUsersPaginated(12, (page - 1) * 12, searchTerm),
+    queryKey: ['users', page, filterKey],
+    queryFn: () => getUsersPaginated(12, (page - 1) * 12, filters),
     enabled: isAllowed && !!currentUser,
     placeholderData: (previousData) => previousData,
     staleTime: 1000 * 60 * 15,

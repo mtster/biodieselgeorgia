@@ -39,7 +39,28 @@ export function useAuth() {
   const syncUserFromSession = async (session: any) => {
     if (!session?.user || !isSupabaseConfigured || !supabase) return;
 
+    const metaVendorId =
+      session.user.app_metadata?.vendor_id ||
+      session.user.user_metadata?.vendor_id ||
+      session.user.user_metadata?.edit_permissions?.vendor_id ||
+      undefined;
+    const metaWarehouseId =
+      session.user.app_metadata?.warehouse_id ||
+      session.user.user_metadata?.warehouse_id ||
+      session.user.user_metadata?.edit_permissions?.warehouse_id ||
+      undefined;
+
     if (currentUserRef.current && (currentUserRef.current.id === session.user.id || currentUserRef.current.email === session.user.email)) {
+      if (
+        (metaVendorId && !currentUserRef.current.vendor_id) ||
+        (metaWarehouseId && !currentUserRef.current.warehouse_id)
+      ) {
+        setCurrentUser({
+          ...currentUserRef.current,
+          vendor_id: currentUserRef.current.vendor_id || metaVendorId,
+          warehouse_id: currentUserRef.current.warehouse_id || metaWarehouseId,
+        });
+      }
       setIsLoadingAuth(false);
       return;
     }
@@ -65,6 +86,12 @@ export function useAuth() {
           } else {
             const secureUser = decodeProfile(dbUser);
             secureUser.role = dbUser.role || session.user.app_metadata?.role || session.user.user_metadata?.role || secureUser.role;
+            if (!secureUser.vendor_id && metaVendorId) {
+              secureUser.vendor_id = metaVendorId;
+            }
+            if (!secureUser.warehouse_id && metaWarehouseId) {
+              secureUser.warehouse_id = metaWarehouseId;
+            }
             if (!secureUser.permissions || Object.keys(secureUser.permissions).length === 0) {
               const metaPerms = session.user.app_metadata?.permissions || session.user.user_metadata?.permissions;
               if (metaPerms && Object.keys(metaPerms).length > 0) {
@@ -91,8 +118,8 @@ export function useAuth() {
             permissions: metaPerms || defPerms,
             is_blocked: false,
             created_at: session.user.created_at || new Date().toISOString(),
-            vendor_id: session.user.user_metadata?.vendor_id || session.user.user_metadata?.edit_permissions?.vendor_id || undefined,
-            warehouse_id: session.user.user_metadata?.warehouse_id || session.user.user_metadata?.edit_permissions?.warehouse_id || undefined
+            vendor_id: metaVendorId,
+            warehouse_id: metaWarehouseId
           };
           setCurrentUser(vendorUser);
         }

@@ -21,8 +21,8 @@ export async function verifyUserManagementRequester(req: Request, res: Response)
     return null;
   }
 
-  // Check if requester is authorized (admin or user management permissions)
-  let isRequesterAuthorized = user.app_metadata?.role === "admin" || user.user_metadata?.role === "admin";
+  // Check if requester is authorized (verified app_metadata or authoritative profiles table)
+  let isRequesterAuthorized = user.app_metadata?.role === "admin";
   let requesterProfile: any = null;
 
   const { data: prof } = await supabaseAdmin

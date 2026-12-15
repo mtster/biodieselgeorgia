@@ -9,6 +9,7 @@ import excelRoutes from "./server/routes/excel";
 import cronRoutes from "./server/routes/cron";
 import reportRoutes from "./server/routes/reports";
 import logisticsRoutes from "./server/routes/logistics";
+import supplierRoutes from "./server/routes/suppliers";
 import { startPlannedOrdersScheduler } from "./server/services/plannedOrdersService";
 
 dotenv.config();
@@ -37,6 +38,7 @@ async function startServer() {
   app.use(cronRoutes);
   app.use(reportRoutes);
   app.use(logisticsRoutes);
+  app.use(supplierRoutes);
 
   // Serve static assets and frontend index
   if (process.env.NODE_ENV !== "production") {

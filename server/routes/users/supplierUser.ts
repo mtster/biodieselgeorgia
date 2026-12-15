@@ -53,7 +53,7 @@ export async function handleSupplierUser(req: Request, res: Response) {
       const updatePayload: any = {
         email,
         email_confirm: true,
-        app_metadata: { role: 'vendor' },
+        app_metadata: { role: 'vendor', vendor_id },
         user_metadata: {
           role: 'vendor',
           vendor_id,
@@ -76,7 +76,7 @@ export async function handleSupplierUser(req: Request, res: Response) {
         email,
         password: cleanPassword,
         email_confirm: true,
-        app_metadata: { role: 'vendor' },
+        app_metadata: { role: 'vendor', vendor_id },
         user_metadata: {
           role: 'vendor',
           vendor_id,

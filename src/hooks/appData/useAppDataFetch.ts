@@ -221,8 +221,9 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
 
   useEffect(() => {
     if (currentUser) {
-      if (lastLoadedUserIdRef.current !== currentUser.id) {
-        lastLoadedUserIdRef.current = currentUser.id;
+      const userLoadKey = `${currentUser.id}:${currentUser.vendor_id || ''}`;
+      if (lastLoadedUserIdRef.current !== userLoadKey) {
+        lastLoadedUserIdRef.current = userLoadKey;
         refreshAllData();
       }
       // Listen for database broadcasts and live changes across the system
@@ -258,7 +259,7 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
       lastLoadedUserIdRef.current = null;
       setIsLoading(false);
     }
-  }, [currentUser?.id]);
+  }, [currentUser?.id, currentUser?.vendor_id]);
 
   useEffect(() => {
     if (!currentUser) {

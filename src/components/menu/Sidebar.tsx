@@ -73,9 +73,9 @@ export default function Sidebar({
   const menuItems = [
     { id: 'dashboard', name: 'Dashboard', icon: <LayoutDashboard size={18} /> },
     { id: 'vendors', name: 'Suppliers', icon: <Building2 size={18} /> },
-    { id: 'contacts', name: 'Contacts', icon: <BookOpen size={18} /> },
     { id: 'communications', name: 'Communications', icon: <MessageSquare size={18} /> },
     { id: 'orders', name: 'Orders', icon: <ShoppingBag size={18} /> },
+    { id: 'contacts', name: 'კონტაქტები', icon: <BookOpen size={18} /> },
     { id: 'reports', name: 'Reports', icon: <FileText size={18} /> },
   ].filter(item => {
     if (isAdmin) return true;

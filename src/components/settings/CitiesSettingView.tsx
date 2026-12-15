@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { City, District } from '../../types';
+import { City, District, Direction } from '../../types';
 import { Plus, Trash2, MapPin, Loader2, ArrowLeftRight, AlertTriangle } from 'lucide-react';
 import { FormInput } from '../FormInput';
 import PageHeader from '../PageHeader';
@@ -27,6 +27,7 @@ interface Props {
   currentUser?: User;
   cities: City[];
   districts: District[];
+  directions?: Direction[];
   vendors?: any[];
   trucks?: any[];
   onSaveCity: (c: City) => Promise<City | void> | void;
@@ -40,6 +41,7 @@ interface Props {
 export default function CitiesSettingView({
   cities,
   districts,
+  directions = [],
   vendors = [],
   trucks = [],
   onSaveCity,
@@ -288,7 +290,7 @@ export default function CitiesSettingView({
 
   const triggerDeleteCity = () => {
     if (selectedCity) {
-      const errorMsg = checkCityDeletion(selectedCity.id, selectedCity.name, vendors, trucks, districts);
+      const errorMsg = checkCityDeletion(selectedCity.id, selectedCity.name, vendors, trucks, districts, directions);
       if (errorMsg) {
         if (setDeleteAlertMessage) setDeleteAlertMessage(errorMsg);
         return;

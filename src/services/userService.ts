@@ -20,12 +20,25 @@ const USER_AUDIT_FIELDS = [
   'is_blocked',
 ];
 
+export interface UsersFilterParams {
+  searchTerm?: string;
+  role?: string;
+}
+
 export async function getUsersPaginated(
   limit: number = 12,
   offset: number = 0,
-  searchTerm?: string
+  searchOrFilters?: string | UsersFilterParams
 ): Promise<PaginatedUsersResult> {
-  const filterKey = `search_${(searchTerm || '').trim().toLowerCase()}`;
+  const filters: UsersFilterParams =
+    typeof searchOrFilters === 'string'
+      ? { searchTerm: searchOrFilters }
+      : (searchOrFilters || {});
+
+  const rawSearch = (filters.searchTerm || '').trim();
+  const rawRole = (filters.role || '').trim();
+
+  const filterKey = `role_${rawRole.toLowerCase()}_search_${rawSearch.toLowerCase()}`;
   const countCacheKey = `count_users_${filterKey}`;
   const pageCacheKey = `users_limit_${limit}_offset_${offset}_${filterKey}`;
 
@@ -46,10 +59,18 @@ export async function getUsersPaginated(
         .select('*', cachedCount !== null ? {} : { count: 'exact' })
         .eq('is_deleted', false);
 
-      const safeTerm = sanitizePostgrestSearchTerm(searchTerm);
+      if (rawRole) {
+        if (rawRole === 'purchasing_head') {
+          query = query.in('role', ['purchasing_head', 'manager']);
+        } else {
+          query = query.eq('role', rawRole);
+        }
+      }
+
+      const safeTerm = sanitizePostgrestSearchTerm(rawSearch);
       if (safeTerm) {
         const term = `%${safeTerm}%`;
-        query = query.or(`name.ilike.${term},email.ilike.${term},personal_id.ilike.${term}`);
+        query = query.or(`name.ilike.${term},personal_id.ilike.${term},phone.ilike.${term}`);
       }
 
       query = query.order('name', { ascending: true }).range(offset, offset + limit - 1);
@@ -83,9 +104,20 @@ export async function getUsersPaginated(
 
   const all = getLocal<User[]>(KEY_USERS, DEFAULT_USERS).filter(u => !u.is_deleted).map(u => decodeProfile(u));
   let filtered = all;
-  if (searchTerm?.trim()) {
-    const term = searchTerm.trim().toLowerCase();
-    filtered = filtered.filter(u => (u.name || '').toLowerCase().includes(term) || (u.email || '').toLowerCase().includes(term) || (u.personal_id || '').includes(term));
+  if (rawRole) {
+    filtered = filtered.filter(u =>
+      rawRole === 'purchasing_head'
+        ? (u.role === 'purchasing_head' || u.role === 'manager')
+        : u.role === rawRole
+    );
+  }
+  if (rawSearch) {
+    const term = rawSearch.toLowerCase();
+    filtered = filtered.filter(u =>
+      (u.name || '').toLowerCase().includes(term) ||
+      (u.personal_id || '').toLowerCase().includes(term) ||
+      (u.phone || '').toLowerCase().includes(term)
+    );
   }
   return {
     users: filtered.slice(offset, offset + limit),
@@ -153,8 +185,7 @@ export async function saveUser(user: User, _loggerName: string, options?: { skip
             role: user.role,
             permissions: {},
             is_deleted: false,
-            is_blocked: false,
-            vendor_id: null
+            is_blocked: false
           };
 
           const { data: inserted, error: insErr } = await supabase
@@ -374,8 +405,7 @@ export async function saveUser(user: User, _loggerName: string, options?: { skip
             phone: user.phone,
             role: user.role,
             permissions: user.permissions,
-            is_blocked: user.is_blocked || false,
-            vendor_id: user.vendor_id
+            is_blocked: user.is_blocked || false
           })
           .eq('id', user.id);
           

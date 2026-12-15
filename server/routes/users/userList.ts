@@ -19,7 +19,7 @@ export async function handleUserList(req: Request, res: Response) {
       return res.status(401).json({ error: "Unauthorized: Invalid session token" });
     }
 
-    const { email, is_deleted, id, limit, offset, search } = req.query;
+    const { email, is_deleted, id, limit, offset, search, role } = req.query;
     const isPaginated = limit !== undefined && offset !== undefined;
     let query = supabaseAdmin.from("profiles").select("*", isPaginated ? { count: "exact" } : {});
 
@@ -34,9 +34,20 @@ export async function handleUserList(req: Request, res: Response) {
     if (id) {
       query = query.eq("id", id);
     }
+    if (role && typeof role === "string" && role.trim()) {
+      const cleanRole = role.trim();
+      if (cleanRole === "purchasing_head") {
+        query = query.in("role", ["purchasing_head", "manager"]);
+      } else {
+        query = query.eq("role", cleanRole);
+      }
+    }
     if (search && typeof search === "string" && search.trim()) {
-      const term = `%${search.trim()}%`;
-      query = query.or(`name.ilike.${term},email.ilike.${term},personal_id.ilike.${term}`);
+      const cleanSearch = search.trim().replace(/[,%()*\\]/g, "");
+      if (cleanSearch) {
+        const term = `%${cleanSearch}%`;
+        query = query.or(`name.ilike.${term},personal_id.ilike.${term},phone.ilike.${term}`);
+      }
     }
 
     query = query.order("name", { ascending: true });

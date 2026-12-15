@@ -2,6 +2,7 @@ import React from 'react';
 import { City, District, Direction, User } from '../../types';
 import { Search, Loader2, X } from 'lucide-react';
 import { t } from '../../utils/lang';
+import { filterDirectionsByCity } from '../../services/lookupService';
 
 interface VendorsViewFiltersProps {
   searchTerm: string;
@@ -104,6 +105,7 @@ export const VendorsViewFilters: React.FC<VendorsViewFiltersProps> = ({
             onChange={(e) => {
               setSelectedCity(e.target.value);
               setSelectedDistrict('');
+              setSelectedDirection('');
               setPage(1);
             }}
             className="block w-full py-2.5 pl-3 pr-8 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none cursor-pointer text-gray-900 appearance-none font-sans"
@@ -205,7 +207,7 @@ export const VendorsViewFilters: React.FC<VendorsViewFiltersProps> = ({
             className="block w-full py-2.5 pl-3 pr-8 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none cursor-pointer text-gray-900 appearance-none font-sans"
           >
             <option value="">{t("All Directions")}</option>
-            {directions.map(d => (
+            {filterDirectionsByCity(directions, selectedCity, cities).map(d => (
               <option key={d.id} value={d.id}>{d.name}</option>
             ))}
           </select>

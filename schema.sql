@@ -57,14 +57,16 @@ CREATE TABLE IF NOT EXISTS public.districts (
 ALTER TABLE public.districts ADD COLUMN IF NOT EXISTS created_by TEXT DEFAULT NULL;
 ALTER TABLE public.districts ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE;
 
--- 2b. Directions
+-- 2b. Directions (bound to Cities)
 CREATE TABLE IF NOT EXISTS public.directions (
     id TEXT PRIMARY KEY,
+    city_id TEXT REFERENCES public.cities(id) ON DELETE SET NULL,
     name TEXT NOT NULL,
     is_deleted BOOLEAN DEFAULT FALSE,
     created_by TEXT DEFAULT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.directions ADD COLUMN IF NOT EXISTS city_id TEXT REFERENCES public.cities(id) ON DELETE SET NULL;
 ALTER TABLE public.directions ADD COLUMN IF NOT EXISTS created_by TEXT DEFAULT NULL;
 ALTER TABLE public.directions ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE;
 
@@ -98,7 +100,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN DEFAULT FALSE;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT '{}'::JSONB;
-ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vendor_id TEXT DEFAULT NULL;
+ALTER TABLE public.profiles DROP COLUMN IF EXISTS vendor_id;
 DROP TRIGGER IF EXISTS trg_sync_profile_to_auth_user ON public.profiles;
 ALTER TABLE public.profiles ALTER COLUMN role TYPE TEXT;
 ALTER TABLE public.profiles ALTER COLUMN email DROP NOT NULL;
@@ -388,7 +390,7 @@ BEGIN
   -- Map any legacy/non-standard roles to the standard ones
   IF v_role = 'manager' THEN
     v_role := 'purchasing_head';
-  ELSIF v_role NOT IN ('admin', 'purchasing_head', 'purchasing_manager', 'operator', 'logistics_manager', 'driver') THEN
+  ELSIF v_role NOT IN ('admin', 'purchasing_head', 'purchasing_manager', 'operator', 'logistics_manager', 'driver', 'driver_assistant') THEN
     v_role := 'operator'; -- Default fallback
   END IF;
 
@@ -410,7 +412,6 @@ BEGIN
     phone, 
     role, 
     permissions,
-    vendor_id,
     is_deleted,
     is_blocked
   )
@@ -422,7 +423,6 @@ BEGIN
     v_phone,
     v_role,
     COALESCE(new.raw_user_meta_data->'permissions', '{}'::JSONB),
-    new.raw_user_meta_data->>'vendor_id',
     FALSE,
     FALSE
   )
@@ -434,7 +434,6 @@ BEGIN
     personal_id = EXCLUDED.personal_id,
     role = EXCLUDED.role,
     permissions = EXCLUDED.permissions,
-    vendor_id = EXCLUDED.vendor_id,
     is_deleted = FALSE;
   
   RETURN NEW;
@@ -466,9 +465,9 @@ ALTER TABLE public.change_history ENABLE ROW LEVEL SECURITY;
 -- To prevent infinite loops, NEVER do SELECT on profiles from a policy check.
 -- Instead, check user identity via auth.uid() or verify attributes in the auth.jwt().
 
--- Helper function to securely determine user role from verified app_metadata or profiles table
+-- Helper function to securely determine user role from verified app_metadata or authoritative tables
 CREATE OR REPLACE FUNCTION public.get_current_user_role()
-RETURNS TEXT SECURITY DEFINER AS $$
+RETURNS TEXT SECURITY DEFINER SET search_path = public AS $$
 DECLARE
   v_role TEXT;
 BEGIN
@@ -478,21 +477,28 @@ BEGIN
     RETURN v_role;
   END IF;
 
-  -- 2. Check user_metadata in JWT
-  v_role := auth.jwt() -> 'user_metadata' ->> 'role';
+  -- 2. Fallback to authoritative database profiles table
+  SELECT role INTO v_role FROM public.profiles WHERE id = auth.uid() AND is_deleted = false AND is_blocked = false LIMIT 1;
   IF v_role IS NOT NULL AND v_role != '' THEN
     RETURN v_role;
   END IF;
 
-  -- 3. Fallback to authoritative database profiles table
-  SELECT role INTO v_role FROM public.profiles WHERE id = auth.uid() LIMIT 1;
-  RETURN COALESCE(v_role, '');
+  -- 3. Fallback to authoritative vendor / vehicle tables for non-profile accounts
+  IF EXISTS (SELECT 1 FROM public.vendors WHERE user_id = auth.uid() AND is_deleted = false) THEN
+    RETURN 'vendor';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM public.vehicles WHERE auth_user_id = auth.uid() AND is_deleted = false) THEN
+    RETURN 'vehicle';
+  END IF;
+
+  RETURN '';
 END;
 $$ LANGUAGE plpgsql STABLE;
 
 -- Helper function to check granular JSONB permissions
 CREATE OR REPLACE FUNCTION public.has_permission(module TEXT, perm TEXT)
-RETURNS BOOLEAN SECURITY DEFINER AS $$
+RETURNS BOOLEAN SECURITY DEFINER SET search_path = public AS $$
 DECLARE
   u_role TEXT;
   u_permissions jsonb;
@@ -504,14 +510,14 @@ BEGIN
     RETURN true;
   END IF;
 
-  -- 2. Admin in JWT token claims (Admin has ultimate bypass)
-  jwt_role := COALESCE(auth.jwt() -> 'app_metadata' ->> 'role', auth.jwt() -> 'user_metadata' ->> 'role', '');
+  -- 2. Admin in verified app_metadata JWT claims (tamper-proof)
+  jwt_role := COALESCE(auth.jwt() -> 'app_metadata' ->> 'role', '');
   IF jwt_role = 'admin' THEN
     RETURN true;
   END IF;
 
-  -- 3. Check verified JWT claims for permissions (supporting module aliases)
-  jwt_perms := COALESCE(auth.jwt() -> 'app_metadata' -> 'permissions', auth.jwt() -> 'user_metadata' -> 'permissions');
+  -- 3. Check verified app_metadata JWT claims for permissions (supporting module aliases)
+  jwt_perms := auth.jwt() -> 'app_metadata' -> 'permissions';
   IF jwt_perms IS NOT NULL AND jsonb_typeof(jwt_perms) = 'object' THEN
     IF (jwt_perms -> module) IS NOT NULL AND jsonb_typeof(jwt_perms -> module) = 'array' AND (jwt_perms -> module) ? perm THEN
       RETURN true;
@@ -699,7 +705,7 @@ CREATE POLICY "Directions modify" ON public.directions FOR UPDATE TO authenticat
 CREATE POLICY "Directions delete" ON public.directions FOR DELETE TO authenticated USING (public.has_permission('directions', 'delete'));
 
 -- WAREHOUSES
-CREATE POLICY "Warehouses view" ON public.warehouses FOR SELECT TO authenticated USING (public.has_permission('warehouses', 'view'));
+CREATE POLICY "Warehouses view" ON public.warehouses FOR SELECT TO authenticated USING (public.has_permission('warehouses', 'view') OR public.get_current_user_role() = 'vendor');
 CREATE POLICY "Warehouses add" ON public.warehouses FOR INSERT TO authenticated WITH CHECK (public.has_permission('warehouses', 'add'));
 CREATE POLICY "Warehouses modify" ON public.warehouses FOR UPDATE TO authenticated USING (public.has_permission('warehouses', 'modify')) WITH CHECK ((is_deleted = false OR public.has_permission('warehouses', 'delete')) AND public.has_permission('warehouses', 'modify'));
 CREATE POLICY "Warehouses delete" ON public.warehouses FOR DELETE TO authenticated USING (public.has_permission('warehouses', 'delete'));
@@ -732,6 +738,13 @@ CREATE POLICY "Vendors view" ON public.vendors FOR SELECT TO authenticated USING
   public.has_permission('suppliers', 'view') 
   OR public.has_permission('vendors', 'view')
   OR public.get_current_user_role() = 'operator'
+  OR (
+    public.get_current_user_role() = 'vendor'
+    AND (
+      user_id = auth.uid()
+      OR id = COALESCE(auth.jwt() -> 'app_metadata' ->> 'vendor_id', '')
+    )
+  )
 );
 CREATE POLICY "Vendors add" ON public.vendors FOR INSERT TO authenticated WITH CHECK (
   public.has_permission('suppliers', 'add') 
@@ -820,7 +833,16 @@ CREATE TRIGGER trg_check_operator_vendor_update
 
 -- VENDOR CONTACTS
 CREATE POLICY "Vendor Contacts view" ON public.vendor_contacts FOR SELECT TO authenticated USING (
-  public.has_permission('contacts', 'view') OR public.get_current_user_role() = 'operator'
+  public.has_permission('contacts', 'view')
+  OR public.get_current_user_role() = 'operator'
+  OR (
+    public.get_current_user_role() = 'vendor'
+    AND vendor_id IN (
+      SELECT id FROM public.vendors
+      WHERE user_id = auth.uid()
+         OR id = COALESCE(auth.jwt() -> 'app_metadata' ->> 'vendor_id', '')
+    )
+  )
 );
 CREATE POLICY "Vendor Contacts add" ON public.vendor_contacts FOR INSERT TO authenticated WITH CHECK (
   public.has_permission('contacts', 'add') OR public.get_current_user_role() = 'operator'
@@ -865,13 +887,39 @@ CREATE POLICY "Orders view access" ON public.orders FOR SELECT TO authenticated 
   OR vehicle_id IN (SELECT id FROM public.vehicles WHERE auth_user_id = auth.uid() OR id = auth.uid()) 
   OR driver_id = auth.uid() 
   OR companion_id = auth.uid()
+  OR (
+    public.get_current_user_role() = 'vendor'
+    AND vendor_id IN (
+      SELECT id FROM public.vendors
+      WHERE user_id = auth.uid()
+         OR id = COALESCE(auth.jwt() -> 'app_metadata' ->> 'vendor_id', '')
+    )
+  )
 );
-CREATE POLICY "Orders add access" ON public.orders FOR INSERT TO authenticated WITH CHECK (public.has_permission('orders', 'add'));
+CREATE POLICY "Orders add access" ON public.orders FOR INSERT TO authenticated WITH CHECK (
+  public.has_permission('orders', 'add')
+  OR (
+    public.get_current_user_role() = 'vendor'
+    AND vendor_id IN (
+      SELECT id FROM public.vendors
+      WHERE user_id = auth.uid()
+         OR id = COALESCE(auth.jwt() -> 'app_metadata' ->> 'vendor_id', '')
+    )
+  )
+);
 CREATE POLICY "Orders modify access" ON public.orders FOR UPDATE TO authenticated USING (
   public.has_permission('orders', 'modify') 
   OR vehicle_id IN (SELECT id FROM public.vehicles WHERE auth_user_id = auth.uid() OR id = auth.uid()) 
   OR driver_id = auth.uid() 
   OR companion_id = auth.uid()
+  OR (
+    public.get_current_user_role() = 'vendor'
+    AND vendor_id IN (
+      SELECT id FROM public.vendors
+      WHERE user_id = auth.uid()
+         OR id = COALESCE(auth.jwt() -> 'app_metadata' ->> 'vendor_id', '')
+    )
+  )
 )
 WITH CHECK (
   (is_deleted = false OR public.has_permission('orders', 'delete'))
@@ -880,6 +928,14 @@ WITH CHECK (
     OR vehicle_id IN (SELECT id FROM public.vehicles WHERE auth_user_id = auth.uid() OR id = auth.uid()) 
     OR driver_id = auth.uid() 
     OR companion_id = auth.uid()
+    OR (
+      public.get_current_user_role() = 'vendor'
+      AND vendor_id IN (
+        SELECT id FROM public.vendors
+        WHERE user_id = auth.uid()
+           OR id = COALESCE(auth.jwt() -> 'app_metadata' ->> 'vendor_id', '')
+      )
+    )
   )
 );
 CREATE POLICY "Orders delete access" ON public.orders FOR DELETE TO authenticated 
@@ -952,7 +1008,7 @@ AFTER INSERT OR UPDATE OF role, permissions ON public.profiles
 FOR EACH ROW
 EXECUTE FUNCTION public.sync_profile_to_auth_user();
 
--- Immediate backfill for all existing users
+-- Immediate backfill for all existing users (profiles, supplier accounts, and vehicle accounts)
 UPDATE auth.users u
 SET raw_app_meta_data = 
   COALESCE(u.raw_app_meta_data, '{}'::jsonb) || 
@@ -962,6 +1018,22 @@ SET raw_app_meta_data =
   )
 FROM public.profiles p
 WHERE u.id = p.id;
+
+UPDATE auth.users u
+SET raw_app_meta_data =
+  COALESCE(u.raw_app_meta_data, '{}'::jsonb) ||
+  jsonb_build_object('role', 'vendor', 'vendor_id', v.id)
+FROM public.vendors v
+WHERE u.id = v.user_id
+  AND v.is_deleted = FALSE;
+
+UPDATE auth.users u
+SET raw_app_meta_data =
+  COALESCE(u.raw_app_meta_data, '{}'::jsonb) ||
+  jsonb_build_object('role', 'vehicle')
+FROM public.vehicles vh
+WHERE u.id = vh.auth_user_id
+  AND vh.is_deleted = FALSE;
 
 -- 2. Database-level triggers: strictly block soft-delete (is_deleted = true) and hard-delete
 
@@ -1043,6 +1115,12 @@ EXECUTE FUNCTION public.check_communication_hard_delete_permission();
 
 -- Indices for high-speed performance
 CREATE INDEX IF NOT EXISTS idx_districts_city_id ON public.districts (city_id);
+CREATE INDEX IF NOT EXISTS idx_directions_city_id ON public.directions (city_id, name) WHERE is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_profiles_role_name ON public.profiles (role, name) WHERE is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_profiles_name_trgm ON public.profiles USING GIN (name gin_trgm_ops) WHERE is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_profiles_personal_id_trgm ON public.profiles USING GIN (personal_id gin_trgm_ops) WHERE is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_profiles_phone_trgm ON public.profiles USING GIN (phone gin_trgm_ops) WHERE is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_vendors_direction_id ON public.vendors (direction_id) WHERE is_deleted = false;
 CREATE INDEX IF NOT EXISTS idx_vendors_company_code ON public.vendors (company_code);
 CREATE INDEX IF NOT EXISTS idx_vendors_trade_name ON public.vendors (trade_name);
 CREATE INDEX IF NOT EXISTS idx_vendors_company_name ON public.vendors (company_name);

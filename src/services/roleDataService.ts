@@ -531,23 +531,79 @@ export async function getSupplierAppData(currentUser: User): Promise<{
   orders: Order[];
   warehouses: Warehouse[];
 }> {
-  const whsPromise = getWarehouses();
   let vendorObj: Vendor | null = null;
   let vendorOrders: Order[] = [];
 
+  // 1. Try server-side supplier endpoint first (bypasses restrictive client RLS safely via Supabase token)
+  const useProxy = typeof window !== 'undefined' && !window.location.hostname.includes('vercel.app');
+  if (isSupabaseConfigured && supabase && useProxy) {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (token) {
+        const res = await fetch('/api/supplier-data', {
+          method: 'GET',
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+        if (res.ok) {
+          const payload = await res.json();
+          if (payload?.success) {
+            if (payload.vendor) {
+              const contacts = payload.vendor.contacts || [];
+              vendorObj = decodeVendorCustomFields(payload.vendor);
+              vendorObj.contacts = contacts;
+            }
+            return {
+              vendor: vendorObj,
+              orders: Array.isArray(payload.orders) ? payload.orders : [],
+              warehouses: Array.isArray(payload.warehouses) ? payload.warehouses : []
+            };
+          }
+        }
+      }
+    } catch (apiErr) {
+      console.warn('Server /api/supplier-data failed, falling back to direct Supabase query:', apiErr);
+    }
+  }
+
+  const whsPromise = getWarehouses();
   let vendorId = currentUser.vendor_id;
 
   if (isSupabaseConfigured && supabase) {
     try {
       if (!vendorId && currentUser.id) {
-        const { data: vRow } = await supabase
+        const { data: vRow, error: vLookupErr } = await supabase
           .from('vendors')
           .select('id')
           .eq('user_id', currentUser.id)
           .eq('is_deleted', false)
           .maybeSingle();
+        if (vLookupErr) {
+          console.warn('Supplier vendor lookup by user_id error:', vLookupErr);
+        }
         if (vRow?.id) {
           vendorId = vRow.id;
+        }
+      }
+
+      if (!vendorId && currentUser.email) {
+        const emailLower = currentUser.email.trim().toLowerCase();
+        const localPart = emailLower.includes('@') ? emailLower.split('@')[0] : emailLower;
+        const usernameCandidates = Array.from(new Set([localPart, emailLower].filter(Boolean)));
+        for (const uname of usernameCandidates) {
+          const { data: vByUsername } = await supabase
+            .from('vendors')
+            .select('id')
+            .ilike('username', uname)
+            .eq('is_deleted', false)
+            .limit(1)
+            .maybeSingle();
+          if (vByUsername?.id) {
+            vendorId = vByUsername.id;
+            break;
+          }
         }
       }
 
@@ -558,27 +614,46 @@ export async function getSupplierAppData(currentUser: User): Promise<{
           supabase.from('orders').select('*').eq('vendor_id', vendorId).eq('is_deleted', false).order('order_date', { ascending: false })
         ]);
 
-      if (vRes.data) {
-        vendorObj = decodeVendorCustomFields(vRes.data);
-        const contacts = cRes.data || [];
-        vendorObj.contacts = contacts.sort((a: any, b: any) => {
-          if (a.is_default && !b.is_default) return -1;
-          if (!a.is_default && b.is_default) return 1;
-          return (b.sort_order || 0) - (a.sort_order || 0);
-        });
-      }
+        if (vRes.error) console.warn('Supplier vendor fetch error:', vRes.error);
+        if (cRes.error) console.warn('Supplier contacts fetch error:', cRes.error);
+        if (oRes.error) console.warn('Supplier orders fetch error:', oRes.error);
 
-      if (oRes.data) {
-        vendorOrders = oRes.data.map((o: any) => ({
-          ...o,
-          notes: Array.isArray(o.notes) ? o.notes : (o.note ? [{ id: 'note-1', comment: o.note, date: o.order_date || new Date().toISOString(), user_name: 'System' }] : [])
-        }));
+        if (vRes.data) {
+          vendorObj = decodeVendorCustomFields(vRes.data);
+          const contacts = cRes.data || [];
+          vendorObj.contacts = contacts.sort((a: any, b: any) => {
+            if (a.is_default && !b.is_default) return -1;
+            if (!a.is_default && b.is_default) return 1;
+            return (b.sort_order || 0) - (a.sort_order || 0);
+          });
+        }
+
+        if (oRes.data) {
+          vendorOrders = oRes.data.map((o: any) => ({
+            ...o,
+            notes: Array.isArray(o.notes) ? o.notes : (o.note ? [{ id: 'note-1', comment: o.note, date: o.order_date || new Date().toISOString(), user_name: 'System' }] : [])
+          }));
+        }
       }
+    } catch (e) {
+      console.warn('Error fetching supplier data:', e);
     }
-  } catch (e) {
-    console.warn('Error fetching supplier data:', e);
+  } else {
+    const localVendors = getLocal<Vendor[]>(KEY_VENDORS, []);
+    const matchedVendor = localVendors.find(v =>
+      !v.is_deleted && (
+        (vendorId && v.id === vendorId) ||
+        (currentUser.id && v.user_id === currentUser.id) ||
+        (currentUser.email && v.username && v.username.toLowerCase() === currentUser.email.split('@')[0].toLowerCase())
+      )
+    ) || null;
+    vendorObj = matchedVendor;
+    const resolvedId = vendorObj?.id || vendorId;
+    if (resolvedId) {
+      const localOrders = getLocal<Order[]>(KEY_ORDERS, []);
+      vendorOrders = localOrders.filter(o => !o.is_deleted && o.vendor_id === resolvedId);
+    }
   }
-}
 
   const whs = await whsPromise;
 
@@ -587,4 +662,58 @@ export async function getSupplierAppData(currentUser: User): Promise<{
     orders: vendorOrders,
     warehouses: whs
   };
+}
+
+/**
+ * Save or update an order on behalf of an authenticated supplier via Express endpoint.
+ * Returns null if the proxy endpoint is unavailable so callers can fall back to direct saveOrder.
+ */
+export async function saveSupplierOrder(order: Order): Promise<Order | null> {
+  const useProxy = typeof window !== 'undefined' && !window.location.hostname.includes('vercel.app');
+  if (!isSupabaseConfigured || !supabase || !useProxy) {
+    return null;
+  }
+
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) return null;
+
+    const res = await fetch('/api/supplier-orders', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify(order)
+    });
+
+    if (res.status === 404) {
+      return null;
+    }
+
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(payload?.error || `Server error (${res.status})`);
+    }
+
+    if (payload?.success && payload.order) {
+      const o = payload.order;
+      return {
+        ...o,
+        notes: Array.isArray(o.notes)
+          ? o.notes
+          : o.note
+            ? [{ id: 'note-1', comment: o.note, date: o.order_date || new Date().toISOString(), user_name: 'System' }]
+            : []
+      };
+    }
+
+    return null;
+  } catch (err: any) {
+    if (err?.message && !err.message.includes('Failed to fetch') && !err.message.includes('NetworkError')) {
+      throw err;
+    }
+    return null;
+  }
 }
