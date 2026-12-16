@@ -7,6 +7,7 @@ import PeriodFilter from '../PeriodFilter';
 import { StandardTable } from '../StandardTable';
 import { FormInput, FormSelect } from '../FormInput';
 import { checkDuplicateOrder } from '../../services/orderService';
+import { generateOrderDocNumber } from '../../utils/docNumber';
 
 interface SupplierViewProps {
   currentUser: User;
@@ -200,10 +201,11 @@ export default function SupplierView({
 
   // Initialize a new scheduled order
   const handleAddNewOrder = () => {
+    const todayIso = new Date().toISOString().split('T')[0];
     const newOrder: Order = {
       id: '',
-      order_date: new Date().toISOString().split('T')[0],
-      doc_number: 'DOC-' + Math.floor(100000 + Math.random() * 900000),
+      order_date: todayIso,
+      doc_number: generateOrderDocNumber(todayIso),
       status: 'registered',
       vendor_id: effectiveVendorId,
       warehouse_id: vendor?.warehouse_id || warehouses[0]?.id || '',

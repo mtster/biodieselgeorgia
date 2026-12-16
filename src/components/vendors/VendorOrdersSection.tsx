@@ -261,10 +261,10 @@ export default function VendorOrdersSection({
           return (
             <span
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80 shadow-2xs tracking-wide select-none"
-              title="შეკვეთა დაემატა QR პორტალიდან"
+              title="შეკვეთა დაემატა QR კოდით"
             >
               <QrCode size={12} className="text-teal-600 shrink-0" />
-              <span>QR პორტალი</span>
+              <span>QR</span>
             </span>
           );
         }

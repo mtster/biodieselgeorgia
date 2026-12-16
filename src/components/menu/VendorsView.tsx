@@ -20,7 +20,7 @@ import { useVendorsViewState } from '../vendors/useVendorsViewState';
 import { exportAllVendorsToExcel } from '../../services/vendorExportService';
 import { verifyUserRoleAllowed } from '../../utils/jwtAuth';
 import type { SaveVendorOptions } from '../../services/vendorService';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, Loader2 } from 'lucide-react';
 
 interface Props {
   vendors: Vendor[];
@@ -62,6 +62,7 @@ export default function VendorsView({
     triggerImmediateSearch,
     clearSearch,
     isVendorsSearching,
+    isVendorsTableFetching,
     selectedCity,
     setSelectedCity,
     selectedDistrict,
@@ -79,6 +80,7 @@ export default function VendorsView({
     displayVendors,
     totalVendorsCount,
     isVendorsLoading,
+    isLoadingInitialVendor,
     editingVendor,
     setEditingVendor,
     isFormSaving,
@@ -201,7 +203,14 @@ export default function VendorsView({
       />
 
       {/* 2. FORM OR LIST SPREADSHEET CANVAS */}
-      {editingVendor ? (
+      {isLoadingInitialVendor && !editingVendor ? (
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-xs py-20 flex flex-col items-center justify-center gap-3 text-emerald-800">
+          <Loader2 size={24} className="animate-spin text-emerald-700" />
+          <span className="text-xs font-semibold text-gray-500 font-sans">
+            {t("Loading data...")}
+          </span>
+        </div>
+      ) : editingVendor ? (
         <VendorForm
           editingVendor={editingVendor}
           setEditingVendor={setEditingVendor}
@@ -265,7 +274,7 @@ export default function VendorsView({
             page={page}
             onPageChange={setPage}
             isLoading={isVendorsLoading}
-            isSearching={isVendorsSearching}
+            isSearching={isVendorsTableFetching}
           />
         </div>
       )}

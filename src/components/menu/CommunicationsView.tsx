@@ -167,6 +167,7 @@ export default function CommunicationsView({
   const displayComms = paginatedData?.communications || [];
   const totalCommsCount = paginatedData?.totalCount || 0;
   const isCommsSearching = isCommsFetching && Boolean(debouncedSearchTerm.trim());
+  const isCommsTableFetching = isCommsFetching && !isCommsLoading;
 
   // Extra suppliers fetched on demand for vendors not present in suppliers prop
   const [extraSuppliers, setExtraSuppliers] = useState<Record<string, Vendor>>({});
@@ -592,7 +593,7 @@ export default function CommunicationsView({
         page={page}
         onPageChange={setPage}
         isLoading={isCommsLoading}
-        isSearching={isCommsSearching}
+        isSearching={isCommsTableFetching}
       />
 
       <CommunicationFormModal

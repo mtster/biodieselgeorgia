@@ -215,8 +215,14 @@ serve(async (req) => {
       const batchVendors = eligibleVendors.slice(i, i + BATCH_SIZE)
       const batchOrders = batchVendors.map(vendor => {
         const orderId = crypto.randomUUID()
-        const randomSuffix = Math.floor(100000 + Math.random() * 900000)
-        const docNumber = `AUTO-${tomorrowDate.toISOString().split('T')[0].replace(/-/g, '')}-${randomSuffix}`
+        const docAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
+        const randBytes = new Uint8Array(6)
+        crypto.getRandomValues(randBytes)
+        let suffix = ''
+        for (let idx = 0; idx < randBytes.length; idx++) {
+          suffix += docAlphabet[randBytes[idx] & 31]
+        }
+        const docNumber = `DOC-${tomorrowDate.toISOString().split('T')[0].replace(/-/g, '')}-${suffix}`
         
         return {
           id: orderId,

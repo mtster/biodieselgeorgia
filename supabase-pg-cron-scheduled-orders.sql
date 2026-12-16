@@ -92,6 +92,7 @@ CREATE OR REPLACE FUNCTION public.generate_scheduled_orders(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, extensions
 AS $$
 DECLARE
   v_target_dow INT;
@@ -113,6 +114,11 @@ DECLARE
   v_errors JSONB := '[]'::JSONB;
   v_order_timestamp TIMESTAMPTZ;
   v_retry_count INT;
+  v_doc_alphabet CONSTANT TEXT := '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  v_doc_len INT;
+  v_doc_bytes BYTEA;
+  v_doc_suffix TEXT;
+  v_doc_idx INT;
 BEGIN
   -- ISO Day of Week: 1 = Monday, 2 = Tuesday, 3 = Wednesday, 4 = Thursday, 5 = Friday, 6 = Saturday, 7 = Sunday
   v_target_dow := EXTRACT(ISODOW FROM p_target_date)::INT;
@@ -216,16 +222,18 @@ BEGIN
         END IF;
       END IF;
 
-      -- 5. Generate collision-proof unique document number
+      -- 5. Generate unified collision-proof, non-sequential document number: DOC-YYYYMMDD-XXXXXX
       v_retry_count := 0;
       LOOP
-        v_new_doc := 'DOC-' || TO_CHAR(p_target_date, 'YYYYMMDD') || '-' || LPAD((FLOOR(random() * 90000) + 10000)::TEXT, 5, '0');
-        EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE doc_number = v_new_doc);
         v_retry_count := v_retry_count + 1;
-        IF v_retry_count > 10 THEN
-          v_new_doc := 'DOC-' || TO_CHAR(p_target_date, 'YYYYMMDD') || '-' || SUBSTR(MD5(random()::TEXT), 1, 6);
-          EXIT;
-        END IF;
+        v_doc_len := CASE WHEN v_retry_count <= 10 THEN 6 ELSE 8 END;
+        v_doc_bytes := gen_random_bytes(v_doc_len);
+        v_doc_suffix := '';
+        FOR v_doc_idx IN 0..(v_doc_len - 1) LOOP
+          v_doc_suffix := v_doc_suffix || substr(v_doc_alphabet, (get_byte(v_doc_bytes, v_doc_idx) & 31) + 1, 1);
+        END LOOP;
+        v_new_doc := 'DOC-' || TO_CHAR(p_target_date, 'YYYYMMDD') || '-' || v_doc_suffix;
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE doc_number = v_new_doc) OR v_retry_count >= 16;
       END LOOP;
 
       v_new_order_id := gen_random_uuid()::TEXT;

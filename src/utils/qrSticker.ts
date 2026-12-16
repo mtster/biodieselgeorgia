@@ -192,10 +192,7 @@ export async function buildStickerPngDataUrl(
   if (logo) {
     const lx = headerStartX;
     const ly = pad + (136 - headerLogoSize) / 2;
-    drawRoundedRect(ctx, lx, ly, headerLogoSize, headerLogoSize, 14);
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
-    ctx.drawImage(logo, lx + 5, ly + 5, headerLogoSize - 10, headerLogoSize - 10);
+    ctx.drawImage(logo, lx, ly, headerLogoSize, headerLogoSize);
   }
 
   ctx.fillStyle = '#ffffff';
@@ -255,13 +252,6 @@ export async function buildStickerPngDataUrl(
     });
   }
 
-  // Subtle internal company code
-  if (meta.companyCode && meta.companyCode.trim()) {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 20px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillText(`#${meta.companyCode.trim()}`, width / 2, height - pad - 34);
-  }
-
   ctx.restore();
 
   // Crisp outer emerald stroke
@@ -279,7 +269,7 @@ export async function downloadStickerPng(
 ): Promise<void> {
   const stickerUrl = await buildStickerPngDataUrl(qrDataUrl, meta);
   const link = document.createElement('a');
-  link.download = `qr-${sanitizeFileSlug(meta.companyCode || meta.tradeName)}.png`;
+  link.download = `qr-${sanitizeFileSlug(meta.tradeName)}.png`;
   link.href = stickerUrl;
   document.body.appendChild(link);
   link.click();

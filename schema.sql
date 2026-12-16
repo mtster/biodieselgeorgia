@@ -1608,6 +1608,40 @@ $$;
 REVOKE ALL ON FUNCTION public.qr_get_portal_data(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.qr_get_portal_data(TEXT) TO anon, authenticated;
 
+-- Unified collision-free, non-sequential order document code generator: DOC-YYYYMMDD-XXXXXX
+-- Uses pgcrypto gen_random_bytes with a 32-char unambiguous Base32 alphabet (32^6 > 1.07B codes/day;
+-- falls back to 8 chars on extreme retry). Cannot collide with legacy DOC-xxxxxx or DOC-YYYYMMDD-xxxxx.
+CREATE OR REPLACE FUNCTION public.generate_order_doc_number(
+  p_order_date DATE DEFAULT (NOW() AT TIME ZONE 'Asia/Tbilisi')::DATE
+)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
+DECLARE
+  v_alphabet CONSTANT TEXT := '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  v_date_str TEXT := to_char(COALESCE(p_order_date, (NOW() AT TIME ZONE 'Asia/Tbilisi')::DATE), 'YYYYMMDD');
+  v_attempt INT := 0;
+  v_len INT;
+  v_bytes BYTEA;
+  v_suffix TEXT;
+  v_idx INT;
+  v_doc TEXT;
+BEGIN
+  LOOP
+    v_attempt := v_attempt + 1;
+    v_len := CASE WHEN v_attempt <= 10 THEN 6 ELSE 8 END;
+    v_bytes := gen_random_bytes(v_len);
+    v_suffix := '';
+    FOR v_idx IN 0..(v_len - 1) LOOP
+      v_suffix := v_suffix || substr(v_alphabet, (get_byte(v_bytes, v_idx) & 31) + 1, 1);
+    END LOOP;
+    v_doc := 'DOC-' || v_date_str || '-' || v_suffix;
+    EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE doc_number = v_doc) OR v_attempt >= 16;
+  END LOOP;
+  RETURN v_doc;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.generate_order_doc_number(DATE) FROM PUBLIC;
+
 -- Public RPC (anon + authenticated): Create-only order submission via valid QR token
 CREATE OR REPLACE FUNCTION public.qr_create_order(
   p_token TEXT,
@@ -1617,7 +1651,7 @@ CREATE OR REPLACE FUNCTION public.qr_create_order(
   p_tanks_to_bring INT DEFAULT 0,
   p_note TEXT DEFAULT NULL
 )
-RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
   v_clean_token TEXT := btrim(COALESCE(p_token, ''));
   v_token_id UUID;
@@ -1706,20 +1740,25 @@ BEGIN
 
   LOOP
     v_attempt := v_attempt + 1;
-    v_doc_number := 'DOC-' || LPAD((floor(random() * 900000) + 100000)::INT::TEXT, 6, '0');
-    EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE doc_number = v_doc_number) OR v_attempt >= 8;
+    v_doc_number := public.generate_order_doc_number(v_target_date);
+    BEGIN
+      INSERT INTO public.orders (
+        id, order_date, doc_number, vendor_id, warehouse_id, qty_requested, tanks_to_leave, tanks_to_bring,
+        operator_id, created_by, contact_id, notes, status, order_source, sms_sent, is_deleted
+      ) VALUES (
+        v_order_id, (to_char(v_target_date, 'YYYY-MM-DD') || 'T00:00:00Z')::TIMESTAMPTZ, v_doc_number, v_vendor_id,
+        v_warehouse_id, v_qty, v_tanks_leave, v_tanks_bring, NULL, NULL, v_contact_id, v_notes, 'registered', 'qr', FALSE, FALSE
+      )
+      RETURNING id, order_date, doc_number, status, qty_requested, tanks_to_leave, tanks_to_bring,
+                fact_qty, fact_tank_dropoff, fact_tank_pickup, created_at, order_source
+      INTO v_inserted;
+      EXIT;
+    EXCEPTION WHEN unique_violation THEN
+      IF v_attempt >= 6 THEN
+        RAISE;
+      END IF;
+    END;
   END LOOP;
-
-  INSERT INTO public.orders (
-    id, order_date, doc_number, vendor_id, warehouse_id, qty_requested, tanks_to_leave, tanks_to_bring,
-    operator_id, created_by, contact_id, notes, status, order_source, sms_sent, is_deleted
-  ) VALUES (
-    v_order_id, (to_char(v_target_date, 'YYYY-MM-DD') || 'T00:00:00Z')::TIMESTAMPTZ, v_doc_number, v_vendor_id,
-    v_warehouse_id, v_qty, v_tanks_leave, v_tanks_bring, NULL, NULL, v_contact_id, v_notes, 'registered', 'qr', FALSE, FALSE
-  )
-  RETURNING id, order_date, doc_number, status, qty_requested, tanks_to_leave, tanks_to_bring,
-            fact_qty, fact_tank_dropoff, fact_tank_pickup, created_at, order_source
-  INTO v_inserted;
 
   UPDATE public.vendor_qr_tokens SET last_used_at = NOW() WHERE id = v_token_id;
 

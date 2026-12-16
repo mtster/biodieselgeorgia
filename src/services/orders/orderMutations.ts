@@ -7,6 +7,7 @@ import { appCache } from '../../utils/cache';
 import { generateUuid, cleanUserUuid } from '../vendorService';
 import { isValidUuid } from './orderUtils';
 import { getRankBetween, sortOrdersByRouteRank } from '../../utils/lexorank';
+import { ensureOrderDocNumberForDate, generateOrderDocNumber, isDocNumberUniqueViolation } from '../../utils/docNumber';
 
 const ORDER_AUDIT_FIELDS = [
   'doc_number',
@@ -247,9 +248,26 @@ export async function saveOrder(
 
       if (isNew) {
         dbOrder.order_source = finalOrder.order_source || 'internal';
+        dbOrder.doc_number = ensureOrderDocNumberForDate(dbOrder.doc_number, dbOrder.order_date);
+        finalOrder.doc_number = dbOrder.doc_number;
         Object.keys(dbOrder).forEach(k => { if (k !== 'id') changedFieldKeys.add(k); });
-        const { error } = await supabase.from('orders').insert([dbOrder]);
-        if (error) throw error;
+
+        let insertError: any = null;
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const { error } = await supabase.from('orders').insert([dbOrder]);
+          if (!error) {
+            insertError = null;
+            break;
+          }
+          if (isDocNumberUniqueViolation(error) && attempt < 5) {
+            dbOrder.doc_number = generateOrderDocNumber(dbOrder.order_date, attempt >= 3 ? 8 : 6);
+            finalOrder.doc_number = dbOrder.doc_number;
+            continue;
+          }
+          insertError = error;
+          break;
+        }
+        if (insertError) throw insertError;
       } else if (previousDbOrder) {
         // Compute minimal partial PATCH payload containing only modified columns
         const patchPayload: Record<string, any> = {};

@@ -7,7 +7,6 @@ import {
   QrPortalOrder,
 } from '../../services/qrService';
 import { formatDate } from '../../utils/lang';
-import CentralSearchBar from '../CentralSearchBar';
 import PeriodFilter from '../PeriodFilter';
 import { StandardTable } from '../StandardTable';
 import { FormInput } from '../FormInput';
@@ -62,14 +61,13 @@ function getOrderCalendarDate(dateVal?: string | null): string {
 export default function QrSupplierView({ token }: QrSupplierViewProps) {
   const [portalData, setPortalData] = useState<QrPortalData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [fatalError, setFatalError] = useState<string | null>(null);
 
-  // Filters (read-only table)
-  const [searchTerm, setSearchTerm] = useState('');
+  // Filters (read-only table) — default period to current date
+  const initialTodayDate = useMemo(() => getOrderCalendarDate(new Date().toISOString()), []);
   const [statusFilter, setStatusFilter] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(initialTodayDate);
+  const [endDate, setEndDate] = useState(initialTodayDate);
 
   // Create-only order form state
   const [isCreating, setIsCreating] = useState(false);
@@ -111,31 +109,23 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
     };
   }, []);
 
-  const loadPortal = useCallback(
-    async (silent = false) => {
-      if (silent) {
-        setIsRefreshing(true);
-      } else {
-        setIsLoading(true);
-      }
+  const loadPortal = useCallback(async () => {
+    setIsLoading(true);
 
-      const res = await fetchQrPortalData(token);
-      if (res.ok && res.data) {
-        setPortalData(res.data);
-        setFatalError(null);
-      } else {
-        setPortalData(null);
-        setFatalError(mapQrErrorMessage(res.error_code));
-      }
+    const res = await fetchQrPortalData(token);
+    if (res.ok && res.data) {
+      setPortalData(res.data);
+      setFatalError(null);
+    } else {
+      setPortalData(null);
+      setFatalError(mapQrErrorMessage(res.error_code));
+    }
 
-      setIsLoading(false);
-      setIsRefreshing(false);
-    },
-    [token]
-  );
+    setIsLoading(false);
+  }, [token]);
 
   useEffect(() => {
-    loadPortal(false);
+    loadPortal();
   }, [loadPortal]);
 
   const todayDate = portalData?.today_date || getOrderCalendarDate(new Date().toISOString());
@@ -170,31 +160,57 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
 
     const errs: Record<string, string> = {};
     if (!orderDate || !/^\d{4}-\d{2}-\d{2}$/.test(orderDate)) {
-      errs.order_date = 'თარიღი სავალდებულოა';
+      errs.order_date = 'თარიღი სავალდებულოა.';
     } else if (orderDate < todayDate || orderDate > maxDate) {
-      errs.order_date = 'თარიღი უნდა იყოს დღეიდან მომდევნო 30 დღის ფარგლებში';
+      errs.order_date = 'თარიღი უნდა იყოს დღეიდან მომდევნო 30 დღის ფარგლებში.';
     } else if (bookedDatesSet.has(orderDate)) {
-      errs.order_date = 'არჩეულ თარიღზე შეკვეთა უკვე დარეგისტრირებულია';
+      errs.order_date = 'არჩეულ თარიღზე შეკვეთა უკვე დარეგისტრირებულია.';
     }
 
     let parsedQty: number | null = null;
     if (qtyRequested.trim() !== '') {
       const n = Number(qtyRequested);
-      if (!Number.isFinite(n) || n < 0 || n > 10000) {
-        errs.qty_requested = 'მიუთითეთ სწორი რაოდენობა (0 - 10,000)';
+      if (!Number.isFinite(n)) {
+        errs.qty_requested = 'მიუთითეთ სწორი რიცხვითი მნიშვნელობა.';
+      } else if (n < 0) {
+        errs.qty_requested = 'მნიშვნელობა არ შეიძლება იყოს 0-ზე ნაკლები.';
+      } else if (n > 10000) {
+        errs.qty_requested = 'მნიშვნელობა უნდა იყოს 10,000-ზე ნაკლები ან ტოლი.';
       } else {
         parsedQty = Math.round(n * 100) / 100;
       }
     }
 
-    const parsedLeave = tanksToLeave.trim() === '' ? 0 : parseInt(tanksToLeave, 10);
-    if (isNaN(parsedLeave) || parsedLeave < 0 || parsedLeave > 500) {
-      errs.tanks_to_leave = 'მიუთითეთ სწორი რაოდენობა (0 - 500)';
+    let parsedBring = 0;
+    if (tanksToBring.trim() === '') {
+      errs.tanks_to_bring = 'ავზების წამოღება სავალდებულოა.';
+    } else {
+      const n = Number(tanksToBring);
+      if (!Number.isFinite(n) || !Number.isInteger(n)) {
+        errs.tanks_to_bring = 'მიუთითეთ მთელი რიცხვი.';
+      } else if (n < 0) {
+        errs.tanks_to_bring = 'მნიშვნელობა არ შეიძლება იყოს 0-ზე ნაკლები.';
+      } else if (n > 500) {
+        errs.tanks_to_bring = 'მნიშვნელობა უნდა იყოს 500-ზე ნაკლები ან ტოლი.';
+      } else {
+        parsedBring = n;
+      }
     }
 
-    const parsedBring = tanksToBring.trim() === '' ? 0 : parseInt(tanksToBring, 10);
-    if (isNaN(parsedBring) || parsedBring < 0 || parsedBring > 500) {
-      errs.tanks_to_bring = 'მიუთითეთ სწორი რაოდენობა (0 - 500)';
+    let parsedLeave = 0;
+    if (tanksToLeave.trim() === '') {
+      errs.tanks_to_leave = 'ავზების დატოვება სავალდებულოა.';
+    } else {
+      const n = Number(tanksToLeave);
+      if (!Number.isFinite(n) || !Number.isInteger(n)) {
+        errs.tanks_to_leave = 'მიუთითეთ მთელი რიცხვი.';
+      } else if (n < 0) {
+        errs.tanks_to_leave = 'მნიშვნელობა არ შეიძლება იყოს 0-ზე ნაკლები.';
+      } else if (n > 500) {
+        errs.tanks_to_leave = 'მნიშვნელობა უნდა იყოს 500-ზე ნაკლები ან ტოლი.';
+      } else {
+        parsedLeave = n;
+      }
     }
 
     if (Object.keys(errs).length > 0) {
@@ -252,10 +268,6 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
     const list = portalData?.orders || [];
     return list
       .filter((order) => {
-        if (searchTerm.trim()) {
-          const doc = (order.doc_number || '').toLowerCase();
-          if (!doc.includes(searchTerm.trim().toLowerCase())) return false;
-        }
         if (statusFilter && order.status !== statusFilter) return false;
         if (startDate || endDate) {
           const orderDateStr = getOrderCalendarDate(order.order_date);
@@ -265,7 +277,7 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
         return true;
       })
       .sort((a, b) => (b.order_date || '').localeCompare(a.order_date || ''));
-  }, [portalData, searchTerm, statusFilter, startDate, endDate]);
+  }, [portalData, statusFilter, startDate, endDate]);
 
   const columns = [
     {
@@ -401,7 +413,7 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
 
           <button
             type="button"
-            onClick={() => loadPortal(false)}
+            onClick={() => loadPortal()}
             className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
           >
             <RefreshCw size={14} />
@@ -428,17 +440,6 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
             ბიოდიზელი ჯორჯია
           </h1>
         </div>
-
-        <button
-          type="button"
-          onClick={() => loadPortal(true)}
-          disabled={isRefreshing}
-          title="განახლება"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-600 transition cursor-pointer disabled:opacity-60"
-        >
-          <RefreshCw size={13} className={isRefreshing ? 'animate-spin text-emerald-700' : ''} />
-          <span className="hidden sm:inline">განახლება</span>
-        </button>
       </header>
 
       {/* Main Container */}
@@ -492,7 +493,7 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
 
           {isCreating ? (
             /* ------------------ CREATE-ONLY ORDER FORM ------------------ */
-            <form onSubmit={handleSubmitOrder} className="space-y-5 max-w-2xl mx-auto">
+            <form onSubmit={handleSubmitOrder} noValidate className="space-y-5 max-w-2xl mx-auto">
               <div className="flex items-center justify-between">
                 <button
                   type="button"
@@ -511,14 +512,7 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
                   შეკვეთის დამატება
                 </h3>
 
-                <button
-                  type="submit"
-                  disabled={isSubmitting || isSelectedDateBooked}
-                  className="inline-flex items-center gap-1.5 px-5 py-1.5 bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold rounded-xl text-xs shadow-xs transition cursor-pointer select-none disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isSubmitting && <Loader2 size={13} className="animate-spin" />}
-                  <span>{isSubmitting ? 'იგზავნება...' : 'შენახვა'}</span>
-                </button>
+                <div className="w-[74px]" aria-hidden="true" />
               </div>
 
               {submitError && (
@@ -565,16 +559,13 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
                   )}
                 </div>
 
-                {/* Planned Qty */}
+                {/* Planned Qty (Optional, matches main app) */}
                 <FormInput
                   label="გეგმიური რაოდენობა (ლ)"
                   type="number"
                   inputMode="decimal"
-                  min={0}
-                  max={10000}
-                  step="0.01"
-                  placeholder="0"
-                  fontClass="font-mono font-bold"
+                  step="any"
+                  fontClass="font-mono"
                   value={qtyRequested}
                   onChange={(e) => {
                     setQtyRequested(e.target.value);
@@ -588,35 +579,11 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
                 />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* Tanks to leave */}
+                  {/* Tanks Pickup (Mandatory, matches main app OrderGeneralFields) */}
                   <FormInput
-                    label="დასატოვებელი ავზები"
+                    label="ავზების წამოღება *"
                     type="number"
                     inputMode="numeric"
-                    min={0}
-                    max={500}
-                    placeholder="0"
-                    fontClass="font-mono"
-                    value={tanksToLeave}
-                    onChange={(e) => {
-                      setTanksToLeave(e.target.value);
-                      setFieldErrors((prev) => {
-                        const next = { ...prev };
-                        delete next.tanks_to_leave;
-                        return next;
-                      });
-                    }}
-                    error={fieldErrors.tanks_to_leave}
-                  />
-
-                  {/* Tanks to bring */}
-                  <FormInput
-                    label="წამოსაღები ავზები"
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={500}
-                    placeholder="0"
                     fontClass="font-mono"
                     value={tanksToBring}
                     onChange={(e) => {
@@ -628,6 +595,24 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
                       });
                     }}
                     error={fieldErrors.tanks_to_bring}
+                  />
+
+                  {/* Tanks Dropoff (Mandatory, matches main app OrderGeneralFields) */}
+                  <FormInput
+                    label="ავზების დატოვება *"
+                    type="number"
+                    inputMode="numeric"
+                    fontClass="font-mono"
+                    value={tanksToLeave}
+                    onChange={(e) => {
+                      setTanksToLeave(e.target.value);
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next.tanks_to_leave;
+                        return next;
+                      });
+                    }}
+                    error={fieldErrors.tanks_to_leave}
                   />
                 </div>
 
@@ -651,11 +636,11 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
                   </div>
                 </div>
 
-                <div className="pt-1 flex sm:hidden">
+                <div className="pt-1 flex">
                   <button
                     type="submit"
                     disabled={isSubmitting || isSelectedDateBooked}
-                    className="w-full inline-flex items-center justify-center gap-2 py-3 bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold rounded-xl text-sm shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full inline-flex items-center justify-center gap-2 py-3 bg-emerald-800 hover:bg-emerald-900 active:bg-emerald-950 text-white font-extrabold rounded-xl text-sm shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isSubmitting && <Loader2 size={15} className="animate-spin" />}
                     <span>{isSubmitting ? 'იგზავნება...' : 'შეკვეთის გაგზავნა'}</span>
@@ -676,9 +661,9 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
                 </div>
               )}
 
-              {/* Filters Card */}
-              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 space-y-4">
-                <div className="flex flex-col lg:flex-row lg:items-center gap-4">
+              {/* Filters Card (Period + Status only, no search bar) */}
+              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                   <div className="shrink-0">
                     <PeriodFilter
                       startDate={startDate}
@@ -689,28 +674,25 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
                     />
                   </div>
 
-                  <div className="flex-1 min-w-0">
-                    <CentralSearchBar
-                      searchTerm={searchTerm}
-                      onSearchChange={setSearchTerm}
-                      onClear={() => setSearchTerm('')}
-                      searchPlaceholder="ძებნა დოკუმენტის კოდით..."
-                      filters={[
-                        {
-                          label: 'სტატუსი',
-                          value: statusFilter,
-                          onChange: setStatusFilter,
-                          placeholder: 'ყველა სტატუსი',
-                          options: [
-                            { value: 'registered', label: 'რეგისტრირებული' },
-                            { value: 'driver_assigned', label: 'მძღოლი მინიჭებულია' },
-                            { value: 'completed', label: 'დასრულებული' },
-                            { value: 'uncompleted', label: 'დაუსრულებელი' },
-                            { value: 'cancelled', label: 'გაუქმებული' },
-                          ],
-                        },
-                      ]}
-                    />
+                  <div className="relative w-full sm:w-auto sm:min-w-[190px] select-none font-sans">
+                    <span className="absolute -top-1.5 left-3 px-1 text-[9px] font-bold text-gray-400 bg-white select-none z-10 text-left font-sans uppercase tracking-wider">
+                      სტატუსი
+                    </span>
+                    <select
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                      className="block w-full py-2.5 pl-3 pr-8 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none cursor-pointer text-gray-900 appearance-none font-sans"
+                    >
+                      <option value="">ყველა სტატუსი</option>
+                      <option value="registered">რეგისტრირებული</option>
+                      <option value="driver_assigned">მძღოლი მინიჭებულია</option>
+                      <option value="completed">დასრულებული</option>
+                      <option value="uncompleted">დაუსრულებელი</option>
+                      <option value="cancelled">გაუქმებული</option>
+                    </select>
+                    <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none text-gray-400 text-[9px]">
+                      ▼
+                    </div>
                   </div>
                 </div>
               </div>

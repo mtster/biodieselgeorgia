@@ -62,6 +62,7 @@ export default function OrdersView({
     triggerImmediateSearch,
     clearSearch,
     isOrdersSearching,
+    isOrdersTableFetching,
     selectedStatus,
     setSelectedStatus,
     selectedCity,
@@ -235,7 +236,7 @@ export default function OrdersView({
             page={page}
             onPageChange={setPage}
             isLoading={isOrdersLoading}
-            isSearching={isOrdersSearching}
+            isSearching={isOrdersTableFetching}
           />
         </div>
       )}

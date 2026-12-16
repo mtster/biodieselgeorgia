@@ -1181,26 +1181,13 @@ export default function DashboardView({
                     const truckObj = trucks.find(t => t.id === order.vehicle_id);
                     const vehiclePlate = order.truck_plate || truckObj?.plate_number || '-';
                     const targetVendorId = order.vendor_id || vJoined?.id || vFromSuppliers?.id;
-                    const targetVendorObj: Vendor | undefined = vFromSuppliers || (vJoined ? {
-                      id: targetVendorId,
-                      trade_name: vJoined.trade_name || '',
-                      company_name: vJoined.company_name || vJoined.trade_name || '',
-                      address: vJoined.address || '',
-                      company_code: '',
-                      bank_account: '',
-                      city: '',
-                      district: '',
-                      price_per_liter: 0,
-                      comments: [],
-                      status: 'Active'
-                    } as Vendor : undefined);
 
                     return (
                       <tr 
                         key={order.id}
                         onClick={() => {
                           if (targetVendorId && onSelectVendor) {
-                            onSelectVendor(targetVendorId, targetVendorObj);
+                            onSelectVendor(targetVendorId);
                           } else if (onSelectOrder) {
                             onSelectOrder(order);
                           } else {

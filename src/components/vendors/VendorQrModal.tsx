@@ -121,7 +121,6 @@ export const VendorQrModal: React.FC<VendorQrModalProps> = ({
   const stickerMeta = {
     tradeName: (vendor.trade_name || '').trim(),
     address: (vendor.address || '').trim(),
-    companyCode: (vendor.company_code || '').trim(),
   };
 
   const handleGenerate = async () => {
@@ -337,7 +336,7 @@ export const VendorQrModal: React.FC<VendorQrModalProps> = ({
         isOpen={isOpen}
         onClose={onClose}
         title="QR შეკვეთის კოდი"
-        cancelLabel="დახურვა"
+        hideCancel
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4">
@@ -426,23 +425,22 @@ export const VendorQrModal: React.FC<VendorQrModalProps> = ({
                   )}
                 </div>
 
-                {/* Subtle metadata line */}
-                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-400 font-medium">
-                  <span>
-                    შექმნილია:{' '}
-                    <span className="font-mono text-slate-600 font-semibold">
+                {/* 2-column, 2-row metadata grid */}
+                <div className="mt-3 w-full max-w-xs grid grid-cols-2 gap-4 text-center">
+                  <div className="space-y-0.5">
+                    <p className="text-[11px] text-slate-400 font-medium">შექმნილია:</p>
+                    <p className="text-[11px] font-mono text-slate-600 font-semibold">
                       {formatDateTime(tokenRecord.created_at)}
-                    </span>
-                  </span>
-                  <span className="text-slate-300">•</span>
-                  <span>
-                    ბოლო გამოყენება:{' '}
-                    <span className="font-mono text-slate-600 font-semibold">
+                    </p>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-[11px] text-slate-400 font-medium">ბოლო გამოყენება:</p>
+                    <p className="text-[11px] font-mono text-slate-600 font-semibold">
                       {tokenRecord.last_used_at
                         ? formatDateTime(tokenRecord.last_used_at)
                         : 'არასდროს'}
-                    </span>
-                  </span>
+                    </p>
+                  </div>
                 </div>
               </div>
 

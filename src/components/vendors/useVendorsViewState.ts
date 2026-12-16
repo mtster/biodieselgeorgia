@@ -70,6 +70,7 @@ export function useVendorsViewState({
   const displayVendors = paginatedData?.vendors || [];
   const totalVendorsCount = paginatedData?.totalCount || 0;
   const isVendorsSearching = isVendorsFetching && Boolean(debouncedSearchTerm.trim());
+  const isVendorsTableFetching = isVendorsFetching && !isVendorsLoading;
 
   // Auto-select purchasing manager's own name in Sales Manager filter on login/visit
   useEffect(() => {
@@ -88,6 +89,12 @@ export function useVendorsViewState({
     }
     return null;
   });
+  const [isLoadingInitialVendor, setIsLoadingInitialVendor] = useState<boolean>(() => {
+    if (initialVendor || !initialVendorId) return false;
+    const cleanId = String(initialVendorId).trim();
+    const local = (vendors || []).find(v => v.id === cleanId || String(v.id).trim().toLowerCase() === cleanId.toLowerCase());
+    return !local;
+  });
   const [isFormSaving, setIsFormSaving] = useState(false);
   const [isNew, setIsNew] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
@@ -100,6 +107,7 @@ export function useVendorsViewState({
   // Auto-open and enrich vendor form if initialVendor or initialVendorId is supplied
   useEffect(() => {
     if (initialVendor) {
+      setIsLoadingInitialVendor(false);
       setEditingVendor(initialVendor);
       setIsNew(false);
       setIsReadOnly(false);
@@ -108,6 +116,7 @@ export function useVendorsViewState({
     }
     if (!initialVendorId) {
       handledInitialVendorIdRef.current = null;
+      setIsLoadingInitialVendor(false);
       return;
     }
 
@@ -121,21 +130,33 @@ export function useVendorsViewState({
                      (displayVendors || []).find(v => v.id === cleanId || String(v.id).trim().toLowerCase() === cleanId.toLowerCase());
     if (existing) {
       handledInitialVendorIdRef.current = cleanId;
+      setIsLoadingInitialVendor(false);
       setEditingVendor(JSON.parse(JSON.stringify(existing)));
       setIsNew(false);
       setIsReadOnly(false);
       scrollMainToTop();
     } else {
+      setIsLoadingInitialVendor(true);
       getVendorById(cleanId).then(v => {
-        if (isMounted && v) {
-          handledInitialVendorIdRef.current = cleanId;
+        if (!isMounted) return;
+        handledInitialVendorIdRef.current = cleanId;
+        if (v) {
           setEditingVendor(JSON.parse(JSON.stringify(v)));
           setIsNew(false);
           setIsReadOnly(false);
           scrollMainToTop();
+        } else {
+          onClearInitialVendorId?.();
         }
       }).catch(err => {
         console.warn('Could not auto-open vendor form:', err);
+        if (isMounted) {
+          onClearInitialVendorId?.();
+        }
+      }).finally(() => {
+        if (isMounted) {
+          setIsLoadingInitialVendor(false);
+        }
       });
     }
     return () => {
@@ -275,6 +296,7 @@ export function useVendorsViewState({
     triggerImmediateSearch,
     clearSearch,
     isVendorsSearching,
+    isVendorsTableFetching,
     selectedCity,
     setSelectedCity,
     selectedDistrict,
@@ -292,6 +314,7 @@ export function useVendorsViewState({
     displayVendors,
     totalVendorsCount,
     isVendorsLoading,
+    isLoadingInitialVendor,
     editingVendor,
     setEditingVendor,
     isFormSaving,

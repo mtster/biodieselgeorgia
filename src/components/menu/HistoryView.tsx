@@ -72,6 +72,7 @@ export default function HistoryView({ users = [], currentUser = null }: Props) {
     currentUser
   );
   const isHistorySearching = isFetching && Boolean(debouncedSearchTerm.trim());
+  const isHistoryTableFetching = isFetching && !isLoading;
 
   // Live user filter options by UUID (so renamed users always match via actor_id FK)
   const actorFilterOptions = useMemo(() => {
@@ -243,7 +244,7 @@ export default function HistoryView({ users = [], currentUser = null }: Props) {
           page={page}
           onPageChange={setPage}
           isLoading={isLoading}
-          isSearching={isHistorySearching}
+          isSearching={isHistoryTableFetching}
           emptyMessage="არჩეული ფილტრებით ჩანაწერები არ მოიძებნა."
         />
       </div>

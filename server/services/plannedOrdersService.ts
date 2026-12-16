@@ -1,4 +1,5 @@
 import { supabaseAdmin, isSupabaseConfigured } from "../config";
+import { generateOrderDocNumber, isDocNumberUniqueViolation } from "../../src/utils/docNumber";
 
 interface DateParts {
   year: number;
@@ -179,14 +180,12 @@ export async function generatePlannedOrders(options?: {
         }
 
         // Create scheduled order
-        const randomSuffix = Math.floor(100000 + Math.random() * 900000);
-        const docNumber = `DOC-${randomSuffix}`;
         const orderId = 'ord_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now().toString(36);
 
         const newOrder = {
           id: orderId,
           order_date: targetDate.toISOString(),
-          doc_number: docNumber,
+          doc_number: generateOrderDocNumber(dateStr),
           vendor_id: vendor.id,
           warehouse_id: vendor.warehouse_id || null,
           contact_id: primaryContactMap[vendor.id] || null,
@@ -207,11 +206,26 @@ export async function generatePlannedOrders(options?: {
           is_deleted: false
         };
 
-        const { data: inserted, error: insertErr } = await supabaseAdmin
-          .from('orders')
-          .insert(newOrder)
-          .select('id, doc_number, order_date, vendor_id, tanks_to_bring, tanks_to_leave')
-          .single();
+        let inserted: any = null;
+        let insertErr: any = null;
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const result = await supabaseAdmin
+            .from('orders')
+            .insert(newOrder)
+            .select('id, doc_number, order_date, vendor_id, tanks_to_bring, tanks_to_leave')
+            .single();
+          if (!result.error) {
+            inserted = result.data;
+            insertErr = null;
+            break;
+          }
+          if (isDocNumberUniqueViolation(result.error) && attempt < 5) {
+            newOrder.doc_number = generateOrderDocNumber(dateStr, attempt >= 3 ? 8 : 6);
+            continue;
+          }
+          insertErr = result.error;
+          break;
+        }
 
         if (insertErr) {
           console.error(`Failed to insert planned order for vendor ${vendor.id}:`, insertErr);

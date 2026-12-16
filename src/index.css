@@ -99,7 +99,7 @@ input, select, textarea, button {
 @media print {
   @page {
     size: auto;
-    margin: 12mm;
+    margin: 0;
   }
 
   body.printing-qr-sticker > *:not(#qr-sticker-print-root) {
@@ -119,7 +119,9 @@ input, select, textarea, button {
     align-items: center;
     justify-content: center;
     width: 100%;
-    min-height: 92vh;
+    min-height: 100vh;
+    padding: 14mm;
+    box-sizing: border-box;
     background: #ffffff;
   }
 }

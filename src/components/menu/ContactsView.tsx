@@ -92,6 +92,7 @@ export default function ContactsView({
 
   const { data: paginatedData, isLoading: isContactsLoading, isFetching: isContactsFetching } = usePaginatedContacts(page, debouncedSearchTerm, currentUser);
   const isContactsSearching = isContactsFetching && Boolean(debouncedSearchTerm.trim());
+  const isContactsTableFetching = isContactsFetching && !isContactsLoading;
 
   const findSupplier = (vendorId?: string) => {
     if (!vendorId) return null;
@@ -446,7 +447,7 @@ export default function ContactsView({
             page={page}
             onPageChange={setPage}
             isLoading={isContactsLoading}
-            isSearching={isContactsSearching}
+            isSearching={isContactsTableFetching}
           />
         </>
       )}

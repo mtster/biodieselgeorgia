@@ -30,7 +30,7 @@ import SupplierView from './components/menu/SupplierView';
 import QrSupplierView from './components/menu/QrSupplierView';
 import Sidebar from './components/menu/Sidebar';
 
-import { Leaf, Menu } from 'lucide-react';
+import { Menu } from 'lucide-react';
 import { hasModuleViewPermission } from './lib/realtime';
 
 function extractQrTokenFromPath(): string | null {
@@ -219,9 +219,11 @@ function AuthenticatedApp() {
         {/* Mobile Navbar Top */}
         <header className="md:hidden bg-white border-b border-gray-100 flex items-center justify-between px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-3.5 flex-shrink-0 shadow-xs relative z-40">
           <div className="flex items-center gap-2">
-            <div className="bg-emerald-800 text-white p-1 rounded-lg">
-              <Leaf size={16} />
-            </div>
+            <img
+              src="/icon-192.png"
+              alt={t("Biodiesel Georgia")}
+              className="w-6 h-6 rounded-full object-contain shrink-0"
+            />
             <span className="font-black text-sm text-gray-800 font-sans">{t("Biodiesel Georgia")}</span>
           </div>
 

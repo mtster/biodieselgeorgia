@@ -1,6 +1,7 @@
 import express, { Request, Response } from "express";
 import crypto from "crypto";
 import { supabaseAdmin, isSupabaseConfigured } from "../config";
+import { ensureOrderDocNumberForDate, generateOrderDocNumber, isDocNumberUniqueViolation } from "../../src/utils/docNumber";
 
 const router = express.Router();
 
@@ -254,13 +255,17 @@ router.post("/api/supplier-orders", async (req: Request, res: Response) => {
     const insertPayload: Record<string, any> = {
       id: newId,
       order_date: normalizedOrderDate,
-      doc_number: (body.doc_number && String(body.doc_number).trim()) || `DOC-${Math.floor(100000 + Math.random() * 900000)}`,
+      doc_number: ensureOrderDocNumberForDate(
+        body.doc_number ? String(body.doc_number).trim() : '',
+        normalizedOrderDate
+      ),
       vendor_id: vendor.id,
       warehouse_id: warehouseId,
       qty_requested: qtyRequested !== null && !isNaN(qtyRequested) ? qtyRequested : null,
       tanks_to_leave: tanksToLeave,
       tanks_to_bring: tanksToBring,
       status: "registered",
+      order_source: "supplier_portal",
       operator_id: isValidUuid(user.id) ? user.id : null,
       created_by: isValidUuid(user.id) ? user.id : null,
       fact_qty: 0,
@@ -271,11 +276,26 @@ router.post("/api/supplier-orders", async (req: Request, res: Response) => {
       notes: []
     };
 
-    const { data: inserted, error: insertErr } = await supabaseAdmin!
-      .from("orders")
-      .insert([insertPayload])
-      .select("*")
-      .single();
+    let inserted: any = null;
+    let insertErr: any = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const result = await supabaseAdmin!
+        .from("orders")
+        .insert([insertPayload])
+        .select("*")
+        .single();
+      if (!result.error) {
+        inserted = result.data;
+        insertErr = null;
+        break;
+      }
+      if (isDocNumberUniqueViolation(result.error) && attempt < 5) {
+        insertPayload.doc_number = generateOrderDocNumber(normalizedOrderDate, attempt >= 3 ? 8 : 6);
+        continue;
+      }
+      insertErr = result.error;
+      break;
+    }
 
     if (insertErr) {
       return res.status(500).json({ error: insertErr.message });

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Leaf, LayoutDashboard, BarChart3, Building2, MessageSquare, 
+  LayoutDashboard, BarChart3, Building2, MessageSquare, 
   ShoppingBag, Users, FileText, Globe, History, Settings, LogOut, Loader2, X, Menu,
   ChevronDown, ChevronRight, Truck, Route, BookOpen
 } from 'lucide-react';
@@ -104,9 +104,11 @@ export default function Sidebar({
       {/* Sidebar Header Brand */}
       <div className="p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] border-b border-slate-800 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="bg-emerald-800 p-2 rounded-lg text-white shrink-0">
-            <Leaf size={20} />
-          </div>
+          <img
+            src="/icon-192.png"
+            alt={t("Biodiesel Georgia")}
+            className="w-9 h-9 rounded-full object-contain shrink-0"
+          />
           <div className="min-w-0">
             <h1 className="text-base font-black tracking-tight leading-tight text-white font-sans uppercase truncate">
               {t("Biodiesel Georgia")}

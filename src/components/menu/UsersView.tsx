@@ -53,6 +53,7 @@ export default function UsersView({ users, currentUser, warehouses, suppliers = 
   );
 
   const isUsersSearching = isUsersFetching && Boolean(debouncedSearchTerm.trim());
+  const isUsersTableFetching = isUsersFetching && !isUsersLoading;
   const displayUsers = paginatedData?.users || [];
   const totalUsersCount = paginatedData?.totalCount || 0;
 
@@ -303,7 +304,7 @@ export default function UsersView({ users, currentUser, warehouses, suppliers = 
             page={page}
             onPageChange={setPage}
             isLoading={isUsersLoading}
-            isSearching={isUsersSearching}
+            isSearching={isUsersTableFetching}
           />
         </div>
       )}

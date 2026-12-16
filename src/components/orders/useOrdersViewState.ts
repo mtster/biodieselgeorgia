@@ -5,6 +5,7 @@ import { getSMSLogs, batchAssignCrewToOrders, batchUnassignCrewFromOrders, batch
 import { usePaginatedOrders } from '../../hooks/usePaginatedModuleQuery';
 import { useDebouncedSearch } from '../../hooks/useDebounce';
 import { useOrderColumns } from './useOrderColumns';
+import { generateOrderDocNumber } from '../../utils/docNumber';
 
 interface UseOrdersViewStateParams {
   orders: Order[];
@@ -97,6 +98,7 @@ export function useOrdersViewState({
   const displayOrders = paginatedData?.orders || [];
   const totalOrdersCount = paginatedData?.totalCount || 0;
   const isOrdersSearching = isOrdersFetching && Boolean(debouncedSearchTerm.trim());
+  const isOrdersTableFetching = isOrdersFetching && !isOrdersLoading;
 
   // Active form management
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
@@ -150,10 +152,11 @@ export function useOrdersViewState({
     if (initialOrderVendorId) {
       const cleanVId = String(initialOrderVendorId).trim().toLowerCase();
       const sup = suppliers.find(s => s.id === initialOrderVendorId || (s.id && String(s.id).trim().toLowerCase() === cleanVId));
+      const initialOrderDate = new Date().toISOString().substring(0, 16);
       const defaultOrder: Order = {
         id: '',
-        order_date: new Date().toISOString().substring(0, 16),
-        doc_number: `DOC-${Math.floor(100000 + Math.random() * 900000)}`,
+        order_date: initialOrderDate,
+        doc_number: generateOrderDocNumber(initialOrderDate),
         vendor_id: initialOrderVendorId,
         vendor_name: sup?.trade_name || sup?.company_name || '',
         warehouse_id: sup?.warehouse_id || warehouses[0]?.id || '',
@@ -190,10 +193,11 @@ export function useOrdersViewState({
   }, [initialOrderId, orders, canModify, onClearInitialOrderId]);
 
   const startNew = () => {
+    const initialOrderDate = new Date().toISOString().substring(0, 16);
     const defaultOrder: Order = {
       id: '',
-      order_date: new Date().toISOString().substring(0, 16),
-      doc_number: `DOC-${Math.floor(100000 + Math.random() * 900000)}`,
+      order_date: initialOrderDate,
+      doc_number: generateOrderDocNumber(initialOrderDate),
       vendor_id: '',
       warehouse_id: warehouses[0]?.id || '',
       qty_requested: undefined as any,
@@ -356,6 +360,7 @@ export function useOrdersViewState({
     triggerImmediateSearch,
     clearSearch,
     isOrdersSearching,
+    isOrdersTableFetching,
     selectedStatus,
     setSelectedStatus,
     selectedCity,
