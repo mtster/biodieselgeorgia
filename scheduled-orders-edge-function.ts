@@ -231,6 +231,7 @@ serve(async (req) => {
           tanks_to_leave: Number(vendor.tanks_to_leave) || 0,
           tanks_to_bring: Number(vendor.tanks_to_bring) || 0,
           status: 'registered',
+          order_source: 'planned',
           notes: [
             {
               id: 'n_' + crypto.randomUUID().replace(/-/g, '').substring(0, 8),

@@ -246,6 +246,7 @@ export async function saveOrder(
       let shiftFinishedVehicleId: string | null = null;
 
       if (isNew) {
+        dbOrder.order_source = finalOrder.order_source || 'internal';
         Object.keys(dbOrder).forEach(k => { if (k !== 'id') changedFieldKeys.add(k); });
         const { error } = await supabase.from('orders').insert([dbOrder]);
         if (error) throw error;

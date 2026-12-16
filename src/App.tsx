@@ -27,12 +27,32 @@ import WarehousesSettingView from './components/settings/WarehousesSettingView';
 import HistoryView from './components/menu/HistoryView';
 import MobileLogisticsView from './components/menu/MobileLogisticsView';
 import SupplierView from './components/menu/SupplierView';
+import QrSupplierView from './components/menu/QrSupplierView';
 import Sidebar from './components/menu/Sidebar';
 
 import { Leaf, Menu } from 'lucide-react';
 import { hasModuleViewPermission } from './lib/realtime';
 
+function extractQrTokenFromPath(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/q\/([^/?#]+)\/?$/);
+  if (!match || !match[1]) return null;
+  try {
+    return decodeURIComponent(match[1]).trim() || null;
+  } catch {
+    return match[1].trim() || null;
+  }
+}
+
 export default function App() {
+  const qrToken = React.useMemo(() => extractQrTokenFromPath(), []);
+  if (qrToken) {
+    return <QrSupplierView token={qrToken} />;
+  }
+  return <AuthenticatedApp />;
+}
+
+function AuthenticatedApp() {
   const {
     currentUser,
     setCurrentUser,

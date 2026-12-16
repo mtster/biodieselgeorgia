@@ -196,6 +196,7 @@ export async function generatePlannedOrders(options?: {
           tanks_to_leave: Number(vendor.tanks_to_leave) || 0,
           tanks_to_bring: Number(vendor.tanks_to_bring) || 0,
           status: 'registered',
+          order_source: 'planned',
           notes: [
             {
               id: 'n_' + Math.random().toString(36).substring(2, 9),

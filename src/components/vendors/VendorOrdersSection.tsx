@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Order, Vendor, User } from '../../types';
 import { t, formatDate, formatDateTime, formatOrderCompletionTime } from '../../utils/lang';
 import { StandardTable, ColumnConfig } from '../StandardTable';
-import { CalendarClock } from 'lucide-react';
+import { CalendarClock, QrCode } from 'lucide-react';
 import { getOrdersPaginated } from '../../services/orderService';
 
 interface Props {
@@ -257,7 +257,21 @@ export default function VendorOrdersSection({
       header: t('Created By') || 'შექმნა',
       key: 'operator_id',
       render: (ord) => {
-        const isPlanned = (!ord.operator_id && !ord.created_by) || (Array.isArray(ord.notes) && ord.notes.some(n => n?.comment?.includes('გეგმიური') || n?.comment?.toLowerCase().includes('automated scheduled')));
+        if (ord.order_source === 'qr') {
+          return (
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80 shadow-2xs tracking-wide select-none"
+              title="შეკვეთა დაემატა QR პორტალიდან"
+            >
+              <QrCode size={12} className="text-teal-600 shrink-0" />
+              <span>QR პორტალი</span>
+            </span>
+          );
+        }
+        const isPlanned =
+          ord.order_source === 'planned' ||
+          (!ord.operator_id && !ord.created_by) ||
+          (Array.isArray(ord.notes) && ord.notes.some(n => n?.comment?.includes('გეგმიური') || n?.comment?.toLowerCase().includes('automated scheduled')));
         if (isPlanned) {
           return (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200/70 shadow-2xs tracking-wide select-none" title="ავტომატური გეგმიური შეკვეთა">

@@ -265,12 +265,16 @@ ALTER TABLE public.orders DROP COLUMN IF EXISTS note CASCADE;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS route_rank TEXT DEFAULT NULL;
 ALTER TABLE public.orders DROP COLUMN IF EXISTS completion_time CASCADE;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ DEFAULT NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS order_source TEXT NOT NULL DEFAULT 'internal';
+ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_order_source_check;
+ALTER TABLE public.orders ADD CONSTRAINT orders_order_source_check CHECK (order_source IN ('internal', 'supplier_portal', 'planned', 'qr'));
 
 -- Performance Indexes for Driver Logistics & Orders Portal & Global Search
 CREATE INDEX IF NOT EXISTS idx_orders_vehicle_id ON public.orders(vehicle_id);
 CREATE INDEX IF NOT EXISTS idx_orders_route_rank ON public.orders(vehicle_id, route_rank) WHERE is_deleted = false;
 CREATE INDEX IF NOT EXISTS idx_orders_driver_id ON public.orders(driver_id);
 CREATE INDEX IF NOT EXISTS idx_orders_vendor_id ON public.orders(vendor_id);
+CREATE INDEX IF NOT EXISTS idx_orders_vendor_date_active ON public.orders(vendor_id, order_date DESC) WHERE is_deleted = false;
 CREATE INDEX IF NOT EXISTS idx_orders_doc_number ON public.orders(doc_number);
 CREATE INDEX IF NOT EXISTS idx_orders_order_date ON public.orders(order_date);
 CREATE INDEX IF NOT EXISTS idx_orders_is_deleted ON public.orders(is_deleted);
@@ -1415,3 +1419,323 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.replace_city_vendor_code_prefix(TEXT, TEXT, TEXT, TEXT) TO authenticated;
+
+-- ====================================================================
+--  VENDOR QR ORDERING TOKENS & PUBLIC CREATE-ONLY PORTAL RPCS
+-- ====================================================================
+CREATE TABLE IF NOT EXISTS public.vendor_qr_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    vendor_id TEXT NOT NULL REFERENCES public.vendors(id) ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+    revoked_at TIMESTAMPTZ DEFAULT NULL,
+    revoked_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+    last_used_at TIMESTAMPTZ DEFAULT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vendor_qr_tokens_vendor_id ON public.vendor_qr_tokens (vendor_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vendor_qr_tokens_one_current_per_vendor ON public.vendor_qr_tokens (vendor_id) WHERE revoked_at IS NULL;
+
+ALTER TABLE public.vendor_qr_tokens ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Vendor QR tokens view" ON public.vendor_qr_tokens;
+DROP POLICY IF EXISTS "Vendor QR tokens add" ON public.vendor_qr_tokens;
+DROP POLICY IF EXISTS "Vendor QR tokens modify" ON public.vendor_qr_tokens;
+DROP POLICY IF EXISTS "Vendor QR tokens delete" ON public.vendor_qr_tokens;
+
+-- Strictly gated on suppliers/vendors modify permission (or admin)
+CREATE POLICY "Vendor QR tokens view" ON public.vendor_qr_tokens FOR SELECT TO authenticated
+  USING (public.has_permission('suppliers', 'modify') OR public.has_permission('vendors', 'modify'));
+CREATE POLICY "Vendor QR tokens add" ON public.vendor_qr_tokens FOR INSERT TO authenticated
+  WITH CHECK (public.has_permission('suppliers', 'modify') OR public.has_permission('vendors', 'modify'));
+CREATE POLICY "Vendor QR tokens modify" ON public.vendor_qr_tokens FOR UPDATE TO authenticated
+  USING (public.has_permission('suppliers', 'modify') OR public.has_permission('vendors', 'modify'))
+  WITH CHECK (public.has_permission('suppliers', 'modify') OR public.has_permission('vendors', 'modify'));
+CREATE POLICY "Vendor QR tokens delete" ON public.vendor_qr_tokens FOR DELETE TO authenticated
+  USING (public.has_permission('suppliers', 'modify') OR public.has_permission('vendors', 'modify'));
+
+-- Admin RPC: Issue first QR token or atomically rotate (revoke previous + create new)
+CREATE OR REPLACE FUNCTION public.qr_issue_vendor_token(p_vendor_id TEXT, p_rotate BOOLEAN DEFAULT FALSE)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
+DECLARE
+  v_actor_id UUID := auth.uid();
+  v_existing RECORD;
+  v_new_token TEXT;
+  v_inserted RECORD;
+BEGIN
+  IF v_actor_id IS NULL OR NOT (public.has_permission('suppliers', 'modify') OR public.has_permission('vendors', 'modify')) THEN
+    RAISE EXCEPTION 'Insufficient permissions to manage vendor QR codes' USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.vendors WHERE id = p_vendor_id AND COALESCE(is_deleted, FALSE) = FALSE) THEN
+    RAISE EXCEPTION 'Vendor not found';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('qr_token:' || p_vendor_id));
+
+  SELECT id, vendor_id, token, is_active, created_at, last_used_at INTO v_existing
+  FROM public.vendor_qr_tokens WHERE vendor_id = p_vendor_id AND revoked_at IS NULL LIMIT 1;
+
+  IF FOUND AND NOT COALESCE(p_rotate, FALSE) THEN
+    RETURN jsonb_build_object('id', v_existing.id, 'vendor_id', v_existing.vendor_id, 'token', v_existing.token,
+      'is_active', v_existing.is_active, 'created_at', v_existing.created_at, 'last_used_at', v_existing.last_used_at, 'rotated', FALSE);
+  END IF;
+
+  IF FOUND THEN
+    UPDATE public.vendor_qr_tokens SET is_active = FALSE, revoked_at = NOW(), revoked_by = v_actor_id
+    WHERE vendor_id = p_vendor_id AND revoked_at IS NULL;
+  END IF;
+
+  v_new_token := replace(replace(replace(rtrim(encode(gen_random_bytes(32), 'base64'), '='), '+', '-'), '/', '_'), E'\n', '');
+
+  INSERT INTO public.vendor_qr_tokens (vendor_id, token, is_active, created_by)
+  VALUES (p_vendor_id, v_new_token, TRUE, v_actor_id)
+  RETURNING id, vendor_id, token, is_active, created_at, last_used_at INTO v_inserted;
+
+  INSERT INTO public.change_history (id, date_time, actor_id, entity_type, entity_id, action, operation, summary, metadata)
+  VALUES (gen_random_uuid()::TEXT, NOW(), v_actor_id, 'vendor', p_vendor_id, 'update',
+    CASE WHEN COALESCE(p_rotate, FALSE) THEN 'Rotated QR Code' ELSE 'Generated QR Code' END,
+    CASE WHEN COALESCE(p_rotate, FALSE) THEN 'QR კოდი განახლდა (ძველი გაუქმდა)' ELSE 'QR კოდი დაგენერირდა' END,
+    jsonb_build_object('qr_action', CASE WHEN COALESCE(p_rotate, FALSE) THEN 'rotate' ELSE 'generate' END));
+
+  RETURN jsonb_build_object('id', v_inserted.id, 'vendor_id', v_inserted.vendor_id, 'token', v_inserted.token,
+    'is_active', v_inserted.is_active, 'created_at', v_inserted.created_at, 'last_used_at', v_inserted.last_used_at, 'rotated', COALESCE(p_rotate, FALSE));
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qr_issue_vendor_token(TEXT, BOOLEAN) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.qr_issue_vendor_token(TEXT, BOOLEAN) TO authenticated;
+
+-- Admin RPC: Pause or resume current QR token without invalidating printed stickers
+CREATE OR REPLACE FUNCTION public.qr_set_vendor_token_active(p_vendor_id TEXT, p_is_active BOOLEAN)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_actor_id UUID := auth.uid();
+  v_updated RECORD;
+BEGIN
+  IF v_actor_id IS NULL OR NOT (public.has_permission('suppliers', 'modify') OR public.has_permission('vendors', 'modify')) THEN
+    RAISE EXCEPTION 'Insufficient permissions to manage vendor QR codes' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE public.vendor_qr_tokens SET is_active = COALESCE(p_is_active, FALSE)
+  WHERE vendor_id = p_vendor_id AND revoked_at IS NULL
+  RETURNING id, vendor_id, token, is_active, created_at, last_used_at INTO v_updated;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Active QR token not found for vendor';
+  END IF;
+
+  INSERT INTO public.change_history (id, date_time, actor_id, entity_type, entity_id, action, operation, summary, metadata)
+  VALUES (gen_random_uuid()::TEXT, NOW(), v_actor_id, 'vendor', p_vendor_id, 'update',
+    CASE WHEN v_updated.is_active THEN 'Enabled QR Code' ELSE 'Paused QR Code' END,
+    CASE WHEN v_updated.is_active THEN 'QR კოდი გააქტიურდა' ELSE 'QR კოდი დროებით შეჩერდა' END,
+    jsonb_build_object('qr_action', CASE WHEN v_updated.is_active THEN 'enable' ELSE 'pause' END));
+
+  RETURN jsonb_build_object('id', v_updated.id, 'vendor_id', v_updated.vendor_id, 'token', v_updated.token,
+    'is_active', v_updated.is_active, 'created_at', v_updated.created_at, 'last_used_at', v_updated.last_used_at);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qr_set_vendor_token_active(TEXT, BOOLEAN) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.qr_set_vendor_token_active(TEXT, BOOLEAN) TO authenticated;
+
+-- Public RPC (anon + authenticated): Fetch strictly trade_name, address, and recent order display rows
+CREATE OR REPLACE FUNCTION public.qr_get_portal_data(p_token TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_clean_token TEXT := btrim(COALESCE(p_token, ''));
+  v_token_id UUID;
+  v_vendor_id TEXT;
+  v_trade_name TEXT;
+  v_address TEXT;
+  v_last_used TIMESTAMPTZ;
+  v_today_tbilisi DATE := (NOW() AT TIME ZONE 'Asia/Tbilisi')::DATE;
+  v_orders JSONB;
+  v_booked_dates JSONB;
+BEGIN
+  IF length(v_clean_token) < 32 OR length(v_clean_token) > 128 OR v_clean_token !~ '^[A-Za-z0-9_-]+$' THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error_code', 'INVALID_OR_INACTIVE');
+  END IF;
+
+  SELECT t.id, t.vendor_id, t.last_used_at, v.trade_name, v.address
+  INTO v_token_id, v_vendor_id, v_last_used, v_trade_name, v_address
+  FROM public.vendor_qr_tokens t
+  JOIN public.vendors v ON v.id = t.vendor_id
+  WHERE t.token = v_clean_token AND t.is_active = TRUE AND t.revoked_at IS NULL
+    AND COALESCE(v.is_deleted, FALSE) = FALSE AND COALESCE(v.status, 'Active') <> 'Closed'
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error_code', 'INVALID_OR_INACTIVE');
+  END IF;
+
+  IF v_last_used IS NULL OR v_last_used < NOW() - INTERVAL '1 minute' THEN
+    UPDATE public.vendor_qr_tokens SET last_used_at = NOW() WHERE id = v_token_id;
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'id', sub.id, 'order_date', sub.order_date, 'doc_number', sub.doc_number, 'status', sub.status,
+    'qty_requested', sub.qty_requested, 'tanks_to_leave', sub.tanks_to_leave, 'tanks_to_bring', sub.tanks_to_bring,
+    'fact_qty', sub.fact_qty, 'fact_tank_dropoff', sub.fact_tank_dropoff, 'fact_tank_pickup', sub.fact_tank_pickup,
+    'created_at', sub.created_at, 'order_source', sub.order_source
+  ) ORDER BY sub.order_date DESC, sub.created_at DESC), '[]'::JSONB)
+  INTO v_orders
+  FROM (
+    SELECT o.id, o.order_date, o.doc_number, o.status, o.qty_requested, o.tanks_to_leave, o.tanks_to_bring,
+           o.fact_qty, o.fact_tank_dropoff, o.fact_tank_pickup, o.created_at, o.order_source
+    FROM public.orders o
+    WHERE o.vendor_id = v_vendor_id AND COALESCE(o.is_deleted, FALSE) = FALSE
+    ORDER BY o.order_date DESC, o.created_at DESC LIMIT 60
+  ) sub;
+
+  SELECT COALESCE(jsonb_agg(DISTINCT to_char((o.order_date AT TIME ZONE 'Asia/Tbilisi')::DATE, 'YYYY-MM-DD')), '[]'::JSONB)
+  INTO v_booked_dates
+  FROM public.orders o
+  WHERE o.vendor_id = v_vendor_id AND COALESCE(o.is_deleted, FALSE) = FALSE
+    AND (o.order_date AT TIME ZONE 'Asia/Tbilisi')::DATE >= v_today_tbilisi;
+
+  RETURN jsonb_build_object(
+    'ok', TRUE,
+    'today_date', to_char(v_today_tbilisi, 'YYYY-MM-DD'),
+    'vendor', jsonb_build_object('trade_name', COALESCE(v_trade_name, ''), 'address', COALESCE(v_address, '')),
+    'booked_dates', v_booked_dates,
+    'orders', v_orders
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qr_get_portal_data(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.qr_get_portal_data(TEXT) TO anon, authenticated;
+
+-- Public RPC (anon + authenticated): Create-only order submission via valid QR token
+CREATE OR REPLACE FUNCTION public.qr_create_order(
+  p_token TEXT,
+  p_order_date DATE DEFAULT NULL,
+  p_qty_requested NUMERIC DEFAULT NULL,
+  p_tanks_to_leave INT DEFAULT 0,
+  p_tanks_to_bring INT DEFAULT 0,
+  p_note TEXT DEFAULT NULL
+)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_clean_token TEXT := btrim(COALESCE(p_token, ''));
+  v_token_id UUID;
+  v_vendor_id TEXT;
+  v_warehouse_id TEXT;
+  v_contact_id TEXT;
+  v_today_tbilisi DATE := (NOW() AT TIME ZONE 'Asia/Tbilisi')::DATE;
+  v_target_date DATE := COALESCE(p_order_date, v_today_tbilisi);
+  v_qty NUMERIC(12, 2);
+  v_tanks_leave INT := COALESCE(p_tanks_to_leave, 0);
+  v_tanks_bring INT := COALESCE(p_tanks_to_bring, 0);
+  v_clean_note TEXT := NULLIF(LEFT(btrim(COALESCE(p_note, '')), 300), '');
+  v_notes JSONB := '[]'::JSONB;
+  v_order_id TEXT := gen_random_uuid()::TEXT;
+  v_doc_number TEXT;
+  v_attempt INT := 0;
+  v_inserted RECORD;
+BEGIN
+  IF length(v_clean_token) < 32 OR length(v_clean_token) > 128 OR v_clean_token !~ '^[A-Za-z0-9_-]+$' THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error_code', 'INVALID_OR_INACTIVE');
+  END IF;
+
+  SELECT t.id, t.vendor_id, v.warehouse_id INTO v_token_id, v_vendor_id, v_warehouse_id
+  FROM public.vendor_qr_tokens t
+  JOIN public.vendors v ON v.id = t.vendor_id
+  WHERE t.token = v_clean_token AND t.is_active = TRUE AND t.revoked_at IS NULL
+    AND COALESCE(v.is_deleted, FALSE) = FALSE AND COALESCE(v.status, 'Active') <> 'Closed'
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error_code', 'INVALID_OR_INACTIVE');
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('qr_order:' || v_vendor_id));
+
+  IF v_target_date < v_today_tbilisi OR v_target_date > (v_today_tbilisi + 30) THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error_code', 'INVALID_DATE_RANGE');
+  END IF;
+
+  IF p_qty_requested IS NOT NULL THEN
+    IF p_qty_requested < 0 OR p_qty_requested > 10000 THEN
+      RETURN jsonb_build_object('ok', FALSE, 'error_code', 'INVALID_VALUES');
+    END IF;
+    v_qty := round(p_qty_requested::NUMERIC, 2);
+  ELSE
+    v_qty := 0;
+  END IF;
+
+  IF v_tanks_leave < 0 OR v_tanks_leave > 500 OR v_tanks_bring < 0 OR v_tanks_bring > 500 THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error_code', 'INVALID_VALUES');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.orders o
+    WHERE o.vendor_id = v_vendor_id AND COALESCE(o.is_deleted, FALSE) = FALSE
+      AND (o.order_date AT TIME ZONE 'Asia/Tbilisi')::DATE = v_target_date
+  ) THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error_code', 'DUPLICATE_ORDER_FOR_DATE');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.orders o
+    WHERE o.vendor_id = v_vendor_id AND o.order_source = 'qr' AND COALESCE(o.is_deleted, FALSE) = FALSE
+      AND o.created_at > NOW() - INTERVAL '2 minutes'
+  ) OR (
+    SELECT COUNT(*) FROM public.orders o
+    WHERE o.vendor_id = v_vendor_id AND o.order_source = 'qr' AND COALESCE(o.is_deleted, FALSE) = FALSE
+      AND o.created_at > NOW() - INTERVAL '24 hours'
+  ) >= 5 THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error_code', 'RATE_LIMITED');
+  END IF;
+
+  IF v_warehouse_id IS NULL OR btrim(v_warehouse_id) = '' THEN
+    SELECT w.id INTO v_warehouse_id FROM public.warehouses w WHERE COALESCE(w.is_deleted, FALSE) = FALSE ORDER BY w.created_at ASC LIMIT 1;
+  END IF;
+
+  SELECT c.id INTO v_contact_id FROM public.vendor_contacts c
+  WHERE c.vendor_id = v_vendor_id AND COALESCE(c.is_deleted, FALSE) = FALSE AND COALESCE(c.is_active, TRUE) = TRUE
+  ORDER BY c.is_default DESC NULLS LAST, c.sort_order DESC NULLS LAST, c.created_at ASC LIMIT 1;
+
+  IF v_clean_note IS NOT NULL THEN
+    v_notes := jsonb_build_array(jsonb_build_object(
+      'id', 'qr-' || substr(md5(v_order_id), 1, 8), 'comment', v_clean_note, 'date', NOW(), 'user_name', 'QR პორტალი'
+    ));
+  END IF;
+
+  LOOP
+    v_attempt := v_attempt + 1;
+    v_doc_number := 'DOC-' || LPAD((floor(random() * 900000) + 100000)::INT::TEXT, 6, '0');
+    EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE doc_number = v_doc_number) OR v_attempt >= 8;
+  END LOOP;
+
+  INSERT INTO public.orders (
+    id, order_date, doc_number, vendor_id, warehouse_id, qty_requested, tanks_to_leave, tanks_to_bring,
+    operator_id, created_by, contact_id, notes, status, order_source, sms_sent, is_deleted
+  ) VALUES (
+    v_order_id, (to_char(v_target_date, 'YYYY-MM-DD') || 'T00:00:00Z')::TIMESTAMPTZ, v_doc_number, v_vendor_id,
+    v_warehouse_id, v_qty, v_tanks_leave, v_tanks_bring, NULL, NULL, v_contact_id, v_notes, 'registered', 'qr', FALSE, FALSE
+  )
+  RETURNING id, order_date, doc_number, status, qty_requested, tanks_to_leave, tanks_to_bring,
+            fact_qty, fact_tank_dropoff, fact_tank_pickup, created_at, order_source
+  INTO v_inserted;
+
+  UPDATE public.vendor_qr_tokens SET last_used_at = NOW() WHERE id = v_token_id;
+
+  INSERT INTO public.change_history (id, date_time, actor_id, employee_name, entity_type, entity_id, action, operation, summary, metadata)
+  VALUES (gen_random_uuid()::TEXT, NOW(), NULL, 'QR პორტალი', 'order', v_order_id, 'create', 'Created Order (QR)',
+    'შეკვეთა დაემატა QR პორტალიდან (' || v_doc_number || ')',
+    jsonb_build_object('order_source', 'qr', 'vendor_id', v_vendor_id, 'doc_number', v_doc_number));
+
+  RETURN jsonb_build_object('ok', TRUE, 'order', jsonb_build_object(
+    'id', v_inserted.id, 'order_date', v_inserted.order_date, 'doc_number', v_inserted.doc_number, 'status', v_inserted.status,
+    'qty_requested', v_inserted.qty_requested, 'tanks_to_leave', v_inserted.tanks_to_leave, 'tanks_to_bring', v_inserted.tanks_to_bring,
+    'fact_qty', v_inserted.fact_qty, 'fact_tank_dropoff', v_inserted.fact_tank_dropoff, 'fact_tank_pickup', v_inserted.fact_tank_pickup,
+    'created_at', v_inserted.created_at, 'order_source', v_inserted.order_source
+  ));
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qr_create_order(TEXT, DATE, NUMERIC, INT, INT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.qr_create_order(TEXT, DATE, NUMERIC, INT, INT, TEXT) TO anon, authenticated;

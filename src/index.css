@@ -90,3 +90,37 @@ input, select, textarea, button {
   animation: biodiesel-header-sweep 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   will-change: transform;
 }
+
+/* Native sticker print layout (reliable across all browsers & iframes without window.open) */
+#qr-sticker-print-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: auto;
+    margin: 12mm;
+  }
+
+  body.printing-qr-sticker > *:not(#qr-sticker-print-root) {
+    display: none !important;
+  }
+
+  body.printing-qr-sticker {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-qr-sticker #qr-sticker-print-root {
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 92vh;
+    background: #ffffff;
+  }
+}
+

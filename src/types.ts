@@ -133,6 +133,7 @@ export interface Order {
   city?: string;
   district?: string;
   last_shift_finished_at?: string | null;
+  order_source?: 'internal' | 'supplier_portal' | 'planned' | 'qr' | string;
 }
 
 export interface Communication {

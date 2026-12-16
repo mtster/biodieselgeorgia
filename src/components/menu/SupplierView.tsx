@@ -6,6 +6,7 @@ import CentralSearchBar from '../CentralSearchBar';
 import PeriodFilter from '../PeriodFilter';
 import { StandardTable } from '../StandardTable';
 import { FormInput, FormSelect } from '../FormInput';
+import { checkDuplicateOrder } from '../../services/orderService';
 
 interface SupplierViewProps {
   currentUser: User;
@@ -219,7 +220,7 @@ export default function SupplierView({
   };
 
   // Save modified or added order
-  const handleSaveOrder = () => {
+  const handleSaveOrder = async () => {
     if (!editingOrder) return;
     const errors: Record<string, string> = {};
 
@@ -234,19 +235,40 @@ export default function SupplierView({
       return;
     }
 
-    setFieldErrors({});
-
     const updatedDate = toStateFormat(localDateInput);
+    const targetVendorId = effectiveVendorId || editingOrder.vendor_id || '';
+
+    // Block duplicate order on the same calendar date (matches internal & QR rule)
+    if (targetVendorId) {
+      const localDuplicate = orders.some(o =>
+        !o.is_deleted &&
+        o.id !== editingOrder.id &&
+        (o.vendor_id || '').trim().toLowerCase() === targetVendorId.trim().toLowerCase() &&
+        getOrderCalendarDate(o.order_date) === updatedDate
+      );
+      const dbDuplicate = localDuplicate
+        ? true
+        : await checkDuplicateOrder(targetVendorId, updatedDate, editingOrder.id || undefined);
+      if (dbDuplicate) {
+        setFieldErrors({
+          order_date: "არჩეულ თარიღზე შეკვეთა უკვე დარეგისტრირებულია"
+        });
+        return;
+      }
+    }
+
+    setFieldErrors({});
 
     // Ensure state values are aligned and fallbacks exist
     const savedOrder: Order = {
       ...editingOrder,
       order_date: updatedDate,
-      vendor_id: effectiveVendorId || editingOrder.vendor_id || '',
+      vendor_id: targetVendorId,
       warehouse_id: editingOrder.warehouse_id || vendor?.warehouse_id || warehouses[0]?.id || '',
       qty_requested: editingOrder.qty_requested || 0,
       tanks_to_leave: editingOrder.tanks_to_leave || 0,
       tanks_to_bring: editingOrder.tanks_to_bring || 0,
+      order_source: editingOrder.id ? editingOrder.order_source : 'supplier_portal',
     };
 
     onSaveOrder(savedOrder);

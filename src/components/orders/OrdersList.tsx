@@ -1,6 +1,6 @@
 import React from 'react';
 import { Order, Vendor, User, Warehouse, Direction, Truck, City, District } from '../../types';
-import { Edit2, Trash2, Check, CalendarClock } from 'lucide-react';
+import { Edit2, Trash2, Check, CalendarClock, QrCode } from 'lucide-react';
 import { StandardTable, ColumnConfig } from '../StandardTable';
 import { ManagedColumn } from '../ColumnsManagerModal';
 import { t, formatDate, formatDateTime, formatPhone, formatOrderCompletionTime } from '../../utils/lang';
@@ -355,7 +355,20 @@ export default function OrdersList({
     doc_number: {
       header: t('Doc Num'),
       key: 'doc_number',
-      render: (ord) => ord.doc_number
+      render: (ord) => (
+        <div className="inline-flex items-center gap-1.5">
+          <span>{ord.doc_number}</span>
+          {ord.order_source === 'qr' && (
+            <span
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-teal-50 text-teal-800 border border-teal-200/80 uppercase tracking-wider select-none"
+              title="შეკვეთა დაემატა QR კოდით"
+            >
+              <QrCode size={10} className="text-teal-600 shrink-0" />
+              QR
+            </span>
+          )}
+        </div>
+      )
     },
     warehouse_id: {
       header: t('Warehouse'),
@@ -369,7 +382,21 @@ export default function OrdersList({
       header: t('Created By') || 'შექმნა',
       key: 'operator_id',
       render: (ord) => {
-        const isPlanned = (!ord.operator_id && !ord.created_by) || (Array.isArray(ord.notes) && ord.notes.some(n => n?.comment?.includes('გეგმიური') || n?.comment?.toLowerCase().includes('automated scheduled')));
+        if (ord.order_source === 'qr') {
+          return (
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80 shadow-2xs tracking-wide select-none"
+              title="შეკვეთა დაემატა QR პორტალიდან"
+            >
+              <QrCode size={12} className="text-teal-600 shrink-0" />
+              <span>QR პორტალი</span>
+            </span>
+          );
+        }
+        const isPlanned =
+          ord.order_source === 'planned' ||
+          (!ord.operator_id && !ord.created_by) ||
+          (Array.isArray(ord.notes) && ord.notes.some(n => n?.comment?.includes('გეგმიური') || n?.comment?.toLowerCase().includes('automated scheduled')));
         if (isPlanned) {
           return (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200/70 shadow-2xs tracking-wide select-none" title="ავტომატური გეგმიური შეკვეთა">

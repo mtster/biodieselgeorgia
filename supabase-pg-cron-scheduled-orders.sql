@@ -166,13 +166,14 @@ BEGIN
 
       -- 2. Multi-week frequency check (e.g. Every 2, 3, or 4 weeks)
       IF v_vendor.frequency_weeks > 1 THEN
-        -- Check if an order already ran for this vendor during the current calendar week
+        -- Check if a scheduled order already ran for this vendor during the current calendar week
         SELECT EXISTS (
           SELECT 1 FROM public.orders o
           WHERE o.vendor_id = v_vendor.id
             AND o.is_deleted = FALSE
             AND o.status != 'cancelled'
-            AND (o.created_by IS NULL OR o.notes::text ILIKE '%გეგმიური%')
+            AND o.order_source != 'qr'
+            AND (o.order_source = 'planned' OR o.created_by IS NULL OR o.notes::text ILIKE '%გეგმიური%')
             AND date_trunc('week', (o.order_date AT TIME ZONE 'Asia/Tbilisi')::date)::date = v_current_week_start
         ) INTO v_has_order_this_week;
 
@@ -183,7 +184,8 @@ BEGIN
           WHERE o.vendor_id = v_vendor.id
             AND o.is_deleted = FALSE
             AND o.status != 'cancelled'
-            AND (o.created_by IS NULL OR o.notes::text ILIKE '%გეგმიური%')
+            AND o.order_source != 'qr'
+            AND (o.order_source = 'planned' OR o.created_by IS NULL OR o.notes::text ILIKE '%გეგმიური%')
             AND (o.order_date AT TIME ZONE 'Asia/Tbilisi')::date < v_current_week_start;
 
           IF v_prev_order_date IS NOT NULL THEN
@@ -242,6 +244,7 @@ BEGIN
         tanks_to_leave,
         tanks_to_bring,
         status,
+        order_source,
         notes,
         route_rank,
         is_deleted
@@ -258,6 +261,7 @@ BEGIN
         v_vendor.tanks_to_leave,
         v_vendor.tanks_to_bring,
         'registered',
+        'planned',
         jsonb_build_array(jsonb_build_object(
           'id', 'n_' || SUBSTR(MD5(random()::TEXT), 1, 8),
           'comment', 'გეგმიური შეკვეთა (' || v_weekday_ka || ', სიხშირე: ' || v_vendor.frequency_weeks || ' კვ.)',

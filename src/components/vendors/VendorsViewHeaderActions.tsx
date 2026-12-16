@@ -1,6 +1,6 @@
 import React from 'react';
 import { Vendor } from '../../types';
-import { Plus, Loader2 } from 'lucide-react';
+import { Plus, Loader2, QrCode } from 'lucide-react';
 import DeleteButton from '../DeleteButton';
 import { t } from '../../utils/lang';
 
@@ -23,6 +23,8 @@ interface VendorsViewHeaderActionsProps {
   onExport: () => void;
   isExporting?: boolean;
   canExport?: boolean;
+  canModifyQr?: boolean;
+  onOpenQrModal?: () => void;
 }
 
 export const VendorsViewHeaderActions: React.FC<VendorsViewHeaderActionsProps> = ({
@@ -43,11 +45,26 @@ export const VendorsViewHeaderActions: React.FC<VendorsViewHeaderActionsProps> =
   startNew,
   onExport,
   isExporting = false,
-  canExport = false
+  canExport = false,
+  canModifyQr = false,
+  onOpenQrModal
 }) => {
   if (editingVendor) {
     return (
       <>
+        {canModifyQr && !isNew && onOpenQrModal && (
+          <button
+            id="btn-vendor-qr-modal"
+            type="button"
+            onClick={onOpenQrModal}
+            disabled={isFormSaving}
+            title="QR შეკვეთის კოდი"
+            aria-label="QR შეკვეთის კოდი"
+            className="p-2 border border-slate-200 bg-white text-slate-600 hover:text-emerald-800 hover:border-emerald-300 hover:bg-emerald-50/70 active:bg-emerald-100/70 rounded-lg transition cursor-pointer select-none inline-flex items-center justify-center disabled:opacity-60"
+          >
+            <QrCode size={16} />
+          </button>
+        )}
         {canAddOrder && (
           <button
             id="btn-vendor-save-and-order"

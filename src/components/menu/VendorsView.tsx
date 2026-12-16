@@ -12,6 +12,7 @@ import PageHeader from '../PageHeader';
 import ConfirmDeleteModal from '../ConfirmDeleteModal';
 import ColumnsManagerModal from '../ColumnsManagerModal';
 import { VendorGeolocationModal } from '../vendors/VendorGeolocationModal';
+import { VendorQrModal } from '../vendors/VendorQrModal';
 import { VendorsViewFilters } from '../vendors/VendorsViewFilters';
 import { VendorsViewHeaderActions } from '../vendors/VendorsViewHeaderActions';
 import { VendorBulkDeleteModal } from '../vendors/VendorBulkDeleteModal';
@@ -124,6 +125,17 @@ export default function VendorsView({
 
   const [isExporting, setIsExporting] = React.useState(false);
   const [jwtError, setJwtError] = React.useState<string | null>(null);
+  const [isQrModalOpen, setIsQrModalOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    setIsQrModalOpen(false);
+  }, [editingVendor?.id]);
+
+  const canModifyQr =
+    !isReadOnly &&
+    (currentUser?.role === 'admin' ||
+      (currentUser?.permissions?.['suppliers']?.includes('modify') ?? false) ||
+      (currentUser?.permissions?.['vendors']?.includes('modify') ?? false));
 
   const handleExport = async () => {
     if (isExporting) return;
@@ -182,6 +194,8 @@ export default function VendorsView({
             onExport={handleExport}
             isExporting={isExporting}
             canExport={canExport}
+            canModifyQr={canModifyQr}
+            onOpenQrModal={() => setIsQrModalOpen(true)}
           />
         }
       />
@@ -308,6 +322,14 @@ export default function VendorsView({
         onClose={() => setShowGeolocationModal(false)}
         onSuccess={refreshVendorsQuery}
         vendors={vendors}
+      />
+
+      {/* VENDOR QR ORDERING CODE MODAL */}
+      <VendorQrModal
+        isOpen={isQrModalOpen}
+        onClose={() => setIsQrModalOpen(false)}
+        vendor={editingVendor}
+        canModify={canModifyQr}
       />
 
       {/* SECURITY ACCESS DENIED MODAL */}

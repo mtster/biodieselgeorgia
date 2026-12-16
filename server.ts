@@ -10,6 +10,7 @@ import cronRoutes from "./server/routes/cron";
 import reportRoutes from "./server/routes/reports";
 import logisticsRoutes from "./server/routes/logistics";
 import supplierRoutes from "./server/routes/suppliers";
+import qrRoutes from "./server/routes/qr";
 import { startPlannedOrdersScheduler } from "./server/services/plannedOrdersService";
 
 dotenv.config();
@@ -39,6 +40,15 @@ async function startServer() {
   app.use(reportRoutes);
   app.use(logisticsRoutes);
   app.use(supplierRoutes);
+  app.use(qrRoutes);
+
+  // Prevent search engine indexing and referrer leakage on QR capability URLs
+  app.use("/q", (_req, res, next) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
 
   // Serve static assets and frontend index
   if (process.env.NODE_ENV !== "production") {
