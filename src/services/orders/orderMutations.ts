@@ -340,23 +340,20 @@ export async function saveOrder(
             if (!finishTimestamp) {
               try {
                 const todayTbilisi = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi' }).format(new Date());
-                const cleanPlateUpper = finalOrder.truck_plate ? finalOrder.truck_plate.trim().toUpperCase() : '';
-                const orCond = resolvedVehicleId && cleanPlateUpper
-                  ? `vehicle_id.eq.${resolvedVehicleId},truck_plate.eq.${cleanPlateUpper}`
-                  : (resolvedVehicleId ? `vehicle_id.eq.${resolvedVehicleId}` : `truck_plate.eq.${cleanPlateUpper}`);
+                if (resolvedVehicleId) {
+                  const { count, error: countErr } = await supabase
+                    .from('orders')
+                    .select('id', { count: 'exact', head: true })
+                    .eq('is_deleted', false)
+                    .neq('id', finalOrder.id)
+                    .in('status', ['registered', 'driver_assigned', 'picked_up', 'uncompleted'])
+                    .eq('vehicle_id', resolvedVehicleId)
+                    .gte('order_date', todayTbilisi)
+                    .lte('order_date', todayTbilisi + 'T23:59:59.999Z');
 
-                const { count, error: countErr } = await supabase
-                  .from('orders')
-                  .select('id', { count: 'exact', head: true })
-                  .eq('is_deleted', false)
-                  .neq('id', finalOrder.id)
-                  .in('status', ['registered', 'driver_assigned', 'picked_up', 'uncompleted'])
-                  .or(orCond)
-                  .gte('order_date', todayTbilisi)
-                  .lte('order_date', todayTbilisi + 'T23:59:59.999Z');
-
-                if (!countErr && (count === 0 || count === null)) {
-                  finishTimestamp = new Date().toISOString();
+                  if (!countErr && (count === 0 || count === null)) {
+                    finishTimestamp = new Date().toISOString();
+                  }
                 }
               } catch (_) {}
             }

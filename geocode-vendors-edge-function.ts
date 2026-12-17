@@ -1,5 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0"
+import { createClient } from "npm:@supabase/supabase-js@2"
 
 /**
  * Supabase Edge Function: geocode-vendors-edge-function
@@ -28,7 +28,7 @@ serve(async (req) => {
   try {
     // 2. Load environment secrets
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ""
-    const supabaseServiceKey = Deno.env.get('SERVICE_ROLE_KEY') ?? Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ""
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('SERVICE_ROLE_KEY') ?? ""
     const geoapifyKey = Deno.env.get('GEOAPIFY_API_KEY') ?? ""
 
     if (!supabaseUrl || !supabaseServiceKey) {
@@ -53,30 +53,20 @@ serve(async (req) => {
       }
     })
 
-    // 4. Authorization check
-    const authHeader = req.headers.get('Authorization') || ''
-    const apiKeyHeader = req.headers.get('apikey') || ''
-    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') || ''
+    // 4. Authorization check: require SERVICE_ROLE_KEY or verified authenticated user JWT
+    const authHeader = req.headers.get('Authorization') || req.headers.get('authorization') || ''
     let isAuthorized = false
 
-    if (authHeader) {
-      if (supabaseServiceKey && authHeader.includes(supabaseServiceKey)) {
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim()
+      if (supabaseServiceKey && token === supabaseServiceKey) {
         isAuthorized = true
-      } else if (anonKey && (authHeader.includes(anonKey) || apiKeyHeader === anonKey)) {
-        isAuthorized = true
-      } else if (authHeader.startsWith('Bearer ')) {
-        const token = authHeader.split(' ')[1]
-        if (anonKey && token === anonKey) {
+      } else if (token) {
+        const { data: { user }, error: authErr } = await supabase.auth.getUser(token)
+        if (!authErr && user) {
           isAuthorized = true
-        } else {
-          const { data: { user }, error: authErr } = await supabase.auth.getUser(token)
-          if (!authErr && user) {
-            isAuthorized = true
-          }
         }
       }
-    } else if (apiKeyHeader && anonKey && apiKeyHeader === anonKey) {
-      isAuthorized = true
     }
 
     if (!isAuthorized) {

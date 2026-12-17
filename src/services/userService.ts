@@ -16,7 +16,6 @@ const USER_AUDIT_FIELDS = [
   'personal_id',
   'phone',
   'role',
-  'warehouse_id',
   'is_blocked',
 ];
 
@@ -151,7 +150,7 @@ export async function saveUser(user: User, _loggerName: string, options?: { skip
       try {
         const { data: prevRow } = await supabase
           .from('profiles')
-          .select('name, email, personal_id, phone, role, warehouse_id, is_blocked, permissions')
+          .select('name, email, personal_id, phone, role, is_blocked, permissions')
           .eq('id', user.id)
           .maybeSingle();
         previousProfile = prevRow ? decodeProfile(prevRow) : null;
@@ -328,38 +327,49 @@ export async function saveUser(user: User, _loggerName: string, options?: { skip
         if (cleanEmail && !cleanEmail.includes('@')) {
           cleanEmail = `${cleanEmail}@biodiesel.ge`;
         }
-        
+
+        const updateBody = {
+          id: user.id,
+          email: cleanEmail,
+          password: user.password || '',
+          name: user.name,
+          personal_id: user.personal_id,
+          phone: user.phone,
+          role: user.role,
+          permissions: user.permissions,
+          vendor_id: user.vendor_id,
+          is_blocked: user.is_blocked || false
+        };
+
         try {
           const sessionRes = await supabase.auth.getSession();
           const token = sessionRes.data.session?.access_token;
-          
+
           if (token) {
-            const serverRes = await fetch('/api/update-user', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-              },
-              body: JSON.stringify({
-                id: user.id,
-                email: cleanEmail,
-                password: user.password || '',
-                name: user.name,
-                personal_id: user.personal_id,
-                phone: user.phone,
-                role: user.role,
-                permissions: user.permissions,
-                vendor_id: user.vendor_id,
-                is_blocked: user.is_blocked || false
-              })
-            });
-            if (serverRes.ok) {
-              const resData = await serverRes.json().catch(() => ({}));
-              if (resData?.user) {
-                finalUser = { ...finalUser, ...resData.user };
+            const useProxy = typeof window !== 'undefined' && !window.location.hostname.includes('vercel.app');
+            if (useProxy) {
+              try {
+                const serverRes = await fetch('/api/update-user', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                  },
+                  body: JSON.stringify(updateBody)
+                });
+                if (serverRes.ok) {
+                  const resData = await serverRes.json().catch(() => ({}));
+                  if (resData?.user) {
+                    finalUser = { ...finalUser, ...resData.user };
+                  }
+                  updatedOnEdge = true;
+                }
+              } catch (proxyErr) {
+                console.warn('Express /api/update-user failed, falling back to Edge Function:', proxyErr);
               }
-              updatedOnEdge = true;
-            } else {
+            }
+
+            if (!updatedOnEdge) {
               const functionUrl = `${String((import.meta as any).env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '')}/functions/v1/create-user`;
               const supabaseAnonKey = (import.meta as any).env?.VITE_SUPABASE_ANON_KEY || '';
               const edgeRes = await fetch(functionUrl, {
@@ -369,19 +379,7 @@ export async function saveUser(user: User, _loggerName: string, options?: { skip
                   'apikey': supabaseAnonKey,
                   'Authorization': `Bearer ${token}`
                 },
-                body: JSON.stringify({
-                  action: 'update',
-                  id: user.id,
-                  email: cleanEmail,
-                  password: user.password || '',
-                  name: user.name,
-                  personal_id: user.personal_id,
-                  phone: user.phone,
-                  role: user.role,
-                  permissions: user.permissions,
-                  vendor_id: user.vendor_id,
-                  is_blocked: user.is_blocked || false
-                })
+                body: JSON.stringify({ action: 'update', ...updateBody })
               });
               if (edgeRes.ok) {
                 const resData = await edgeRes.json().catch(() => ({}));
@@ -396,20 +394,23 @@ export async function saveUser(user: User, _loggerName: string, options?: { skip
           console.warn('User update auth API failed, falling back to profiles update:', err);
         }
 
-        const { error: profileError } = await supabase
-          .from('profiles')
-          .update({
-            email: cleanEmail || user.email,
-            name: user.name,
-            personal_id: user.personal_id,
-            phone: user.phone,
-            role: user.role,
-            permissions: user.permissions,
-            is_blocked: user.is_blocked || false
-          })
-          .eq('id', user.id);
-          
-        if (profileError && !updatedOnEdge) throw profileError;
+        // Only run direct client profiles PATCH if the server/edge update did not already update profiles
+        if (!updatedOnEdge) {
+          const { error: profileError } = await supabase
+            .from('profiles')
+            .update({
+              email: cleanEmail || user.email,
+              name: user.name,
+              personal_id: user.personal_id,
+              phone: user.phone,
+              role: user.role,
+              permissions: user.permissions,
+              is_blocked: user.is_blocked || false
+            })
+            .eq('id', user.id);
+
+          if (profileError) throw profileError;
+        }
       }
     } catch (e) {
       console.error('Supabase saveUser failed', e);
@@ -463,7 +464,9 @@ export async function saveUser(user: User, _loggerName: string, options?: { skip
     }
   }
 
-  notifyDbChange('profiles', isNew ? 'CREATE' : 'UPDATE', decodedFinal.id);
+  notifyDbChange('profiles', isNew ? 'CREATE' : 'UPDATE', decodedFinal.id, {
+    skipLocalListeners: true
+  });
   return decodedFinal;
 }
 
@@ -564,6 +567,8 @@ export async function deleteUser(id: string, _name: string, _loggerName: string,
     entityId: id,
     action: 'delete',
   });
-  notifyDbChange('profiles', 'DELETE', id);
+  notifyDbChange('profiles', 'DELETE', id, {
+    skipLocalListeners: true
+  });
   return true;
 }

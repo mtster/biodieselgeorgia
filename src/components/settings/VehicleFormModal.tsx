@@ -5,7 +5,7 @@ import FormModal from '../FormModal';
 import { t } from '../../utils/lang';
 import { findDeletedVehicle } from '../../services/vehicleService';
 import VehicleRecoverModal from './VehicleRecoverModal';
-import { filterDirectionsByCity } from '../../services/lookupService';
+import { filterDirectionsByCity, resolveCityId } from '../../services/lookupService';
 
 interface VehicleFormModalProps {
   isOpen: boolean;
@@ -61,14 +61,14 @@ export default function VehicleFormModal({
       setModelError('');
       setTDriver(selectedTruck ? selectedTruck.driver_id || '' : '');
       setTCompanion(selectedTruck ? selectedTruck.companion_id || '' : '');
-      setTCity(selectedTruck ? selectedTruck.city || '' : '');
+      setTCity(selectedTruck?.city ? resolveCityId(selectedTruck.city, cities) : '');
       setTWarehouseId(selectedTruck ? selectedTruck.warehouse_id || '' : '');
       setTDirectionId(selectedTruck ? selectedTruck.direction_id || '' : '');
       setDeletedVehicleFound(null);
       setIsRecoverModalOpen(false);
       setIsCheckingDeleted(false);
     }
-  }, [isOpen, selectedTruck]);
+  }, [isOpen, selectedTruck, cities]);
 
   // Georgian plate conversion helper
   const ge2en: Record<string, string> = { 
@@ -226,7 +226,7 @@ export default function VehicleFormModal({
         driver_name: driverObj?.name || deletedVehicleFound.driver_name || '',
         companion_id: tCompanion || deletedVehicleFound.companion_id || '',
         companion_name: companionObj?.name || deletedVehicleFound.companion_name || '',
-        city: tCity || deletedVehicleFound.city || '',
+        city: tCity || (deletedVehicleFound.city ? resolveCityId(deletedVehicleFound.city, cities) : '') || null,
         warehouse_id: tWarehouseId || deletedVehicleFound.warehouse_id || '',
         direction_id: tDirectionId || deletedVehicleFound.direction_id || '',
         created_by: deletedVehicleFound.created_by,
@@ -324,7 +324,7 @@ export default function VehicleFormModal({
           >
             <option value="">{t("Select a City")}</option>
             {cities.map(city => (
-              <option key={city.id} value={city.name}>{city.name}</option>
+              <option key={city.id} value={city.id}>{city.name}</option>
             ))}
           </FormSelect>
 

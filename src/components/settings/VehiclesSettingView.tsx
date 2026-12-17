@@ -86,6 +86,7 @@ export default function VehiclesSettingView({
             truck={truck}
             employees={employees}
             warehouses={warehouses}
+            cities={cities}
             onOpen={handleOpenTruck}
           />
         ))}

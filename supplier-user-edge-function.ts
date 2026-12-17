@@ -1,4 +1,4 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0"
+import { createClient } from "npm:@supabase/supabase-js@2"
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -14,7 +14,7 @@ Deno.serve(async (req) => {
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ""
-    const supabaseServiceKey = Deno.env.get('SERVICE_ROLE_KEY') ?? Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ""
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('SERVICE_ROLE_KEY') ?? ""
     
     if (!supabaseUrl || !supabaseServiceKey) {
       return new Response(
@@ -39,31 +39,10 @@ Deno.serve(async (req) => {
     }
     const token = authHeader.split(' ')[1]
 
-    let requester: any = null;
-    try {
-      const { data: { user }, error: reqErr } = await supabaseAdmin.auth.getUser(token);
-      if (!reqErr && user) requester = user;
-    } catch (_) {}
-
-    if (!requester && token && token.includes('.')) {
-      try {
-        const parts = token.split('.');
-        if (parts.length === 3) {
-          const payloadStr = atob(parts[1]);
-          const payload = JSON.parse(payloadStr);
-          const userId = payload?.sub || payload?.id;
-          if (userId && typeof userId === 'string' && /^[0-9a-f-]{36}$/i.test(userId)) {
-            const { data: adminUserRes } = await supabaseAdmin.auth.admin.getUserById(userId);
-            if (adminUserRes?.user) {
-              requester = adminUserRes.user;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (!requester) {
-      return new Response(JSON.stringify({ error: "Unauthorized: Invalid user session" }), {
+    const { data: { user: requester }, error: reqErr } = await supabaseAdmin.auth.getUser(token);
+    if (reqErr || !requester) {
+      console.error("supplier-user auth.getUser failed:", reqErr?.message || "no user returned");
+      return new Response(JSON.stringify({ error: "Unauthorized: Invalid user session", detail: reqErr?.message || undefined }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" }
       })

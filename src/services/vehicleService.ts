@@ -4,6 +4,7 @@ import { logAuditEvent, diffAuditFields } from './historyService';
 import { KEY_TRUCKS as KEY_VEHICLES, getLocal, setLocal } from './localStorage';
 import { notifyDbChange } from '../lib/realtime';
 import { appCache } from '../utils/cache';
+import { resolveCityId } from './lookupService';
 
 export { KEY_VEHICLES };
 
@@ -255,6 +256,7 @@ export async function saveVehicle(
 
         let synced = false;
         let syncErrorDetail = '';
+        let edgeRespondedWithHttpStatus = false;
 
         // 1. Primary: Official Supabase Edge Function 'vehicle-user' via Supabase SDK
         try {
@@ -269,17 +271,18 @@ export async function saveVehicle(
             synced = true;
           } else if (edgeErr) {
             console.warn('supabase.functions.invoke("vehicle-user") warning:', edgeErr);
-            const msg = edgeErr.message || '';
-            if (edgeErr.context?.status && edgeErr.context.status !== 404) {
-              syncErrorDetail = msg || `Edge HTTP ${edgeErr.context.status}`;
+            const status = edgeErr.context?.status;
+            if (status && status !== 404) {
+              edgeRespondedWithHttpStatus = true;
+              syncErrorDetail = edgeErr.message || `Edge HTTP ${status}`;
             }
           }
         } catch (edgeCallErr: any) {
           console.warn('Edge function invoke error:', edgeCallErr);
         }
 
-        // 2. Direct fallback to Supabase Edge Function URL
-        if (!synced && token) {
+        // 2. Direct fallback to Supabase Edge Function URL (only if SDK invoke failed at transport level)
+        if (!synced && !edgeRespondedWithHttpStatus && token) {
           try {
             const baseUrl = String((import.meta as any).env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
             const supabaseAnonKey = (import.meta as any).env?.VITE_SUPABASE_ANON_KEY || '';
@@ -374,6 +377,7 @@ export async function saveVehicle(
 
       const rawCreatedBy = vehicle.created_by || currentUserId || null;
       const createdBy = cleanUserUuid(rawCreatedBy);
+      const normalizedCityId = vehicle.city ? (resolveCityId(vehicle.city) || null) : null;
 
       const dbPayload: any = {
         ...(isValidUuid(vehicle.id) ? { id: vehicle.id } : {}),
@@ -381,7 +385,7 @@ export async function saveVehicle(
         model: vehicle.model,
         driver_id: isValidUuid(vehicle.driver_id) ? vehicle.driver_id : null,
         companion_id: isValidUuid(vehicle.companion_id) ? vehicle.companion_id : null,
-        city: vehicle.city || null,
+        city: normalizedCityId,
         direction_id: vehicle.direction_id || null,
         warehouse_id: vehicle.warehouse_id || null,
         created_by: createdBy,
@@ -483,21 +487,23 @@ export async function saveVehicle(
   }
 
   const savedVehicleId = resolvedVehicleId || (existsIndex >= 0 ? list[existsIndex].id : vehicle.id) || cleanCurrentPlate;
+  const resolvedSavedCity = vehicle.city ? (resolveCityId(vehicle.city) || undefined) : undefined;
   const prevState = previousDbVehicle || (existsIndex >= 0 ? decodeVehicle(list[existsIndex]) : null);
   const nextState = {
     ...vehicle,
     id: savedVehicleId,
     plate_number: cleanCurrentPlate,
+    city: resolvedSavedCity,
     is_deleted: vehicle.is_deleted ?? false,
   };
 
   if (existsIndex >= 0) {
     const updatedList = [...list];
     const prev = updatedList[existsIndex];
-    updatedList[existsIndex] = { ...prev, ...vehicle, is_deleted: vehicle.is_deleted ?? false, plate_number: cleanCurrentPlate, id: prev.id || savedVehicleId };
+    updatedList[existsIndex] = { ...prev, ...nextState, id: prev.id || savedVehicleId };
     setLocal(KEY_VEHICLES, updatedList);
   } else {
-    setLocal(KEY_VEHICLES, [...list, { ...vehicle, id: savedVehicleId, is_deleted: vehicle.is_deleted ?? false, plate_number: cleanCurrentPlate }]);
+    setLocal(KEY_VEHICLES, [...list, nextState]);
   }
 
   if (!options?.skipAudit) {
@@ -597,7 +603,13 @@ export async function deleteVehicle(plate: string, _loggerName: string, currentU
       // Delete vehicle auth account so it doesn't leave orphaned redundant accounts
       try {
         const sessionRes = await supabase.auth.getSession();
-        const token = sessionRes.data.session?.access_token;
+        let token = sessionRes.data.session?.access_token;
+        if (!token || (sessionRes.data.session?.expires_at && sessionRes.data.session.expires_at * 1000 < Date.now() + 60000)) {
+          const { data: refData } = await supabase.auth.refreshSession().catch(() => ({ data: { session: null } }));
+          if (refData.session?.access_token) {
+            token = refData.session.access_token;
+          }
+        }
         if (token) {
           const deletePayload = {
             action: 'delete',

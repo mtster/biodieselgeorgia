@@ -72,8 +72,8 @@ export function useAppDataMutations({
         const exists = prev.some(u => u.id === saved.id);
         return exists ? prev.map(u => u.id === saved.id ? saved : u) : [saved, ...prev];
       });
-      if (currentUser && user.id === currentUser.id) {
-        setCurrentUser(user);
+      if (currentUser && saved.id === currentUser.id) {
+        setCurrentUser(saved);
       }
       return saved;
     } catch (e: any) {

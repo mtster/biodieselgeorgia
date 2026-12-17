@@ -1,19 +1,22 @@
 import React from 'react';
-import { Vehicle, User, Warehouse } from '../../types';
+import { Vehicle, User, Warehouse, City } from '../../types';
 import { Truck as TruckIcon } from 'lucide-react';
 import { t } from '../../utils/lang';
+import { resolveCityName } from '../../services/lookupService';
 
 interface VehicleCardProps {
   truck: Vehicle;
   employees: User[];
   warehouses: Warehouse[];
+  cities?: City[];
   onOpen: (truck: Vehicle) => void;
 }
 
-export default function VehicleCard({ truck, employees, warehouses, onOpen }: VehicleCardProps) {
+export default function VehicleCard({ truck, employees, warehouses, cities = [], onOpen }: VehicleCardProps) {
   const assignedDriver = employees.find(e => e.id === truck.driver_id || e.personal_id === truck.driver_id)?.name || truck.driver_name || t('None');
   const assignedCompanion = employees.find(e => e.id === truck.companion_id || e.personal_id === truck.companion_id)?.name || truck.companion_name || t('None');
   const assignedWarehouse = warehouses.find(w => w.id === truck.warehouse_id)?.name || t('Unassigned');
+  const assignedCity = resolveCityName(truck.city || undefined, cities) || t('Unassigned');
 
   return (
     <button
@@ -37,7 +40,7 @@ export default function VehicleCard({ truck, employees, warehouses, onOpen }: Ve
             {truck.model}
           </h4>
           <div className="text-[10px] text-gray-405 font-sans mt-1.5 space-y-0.5">
-            <p className="truncate">{t("City")}: <strong className="text-gray-700">{truck.city || t('Unassigned')}</strong></p>
+            <p className="truncate">{t("City")}: <strong className="text-gray-700">{assignedCity}</strong></p>
             <p className="truncate">{t("Warehouse")}: <strong className="text-emerald-800 font-bold">{assignedWarehouse}</strong></p>
             <p className="truncate">{t("Driver")}: <strong className="text-gray-700">{assignedDriver}</strong></p>
             <p className="truncate">{t("Companion")}: <strong className="text-gray-655">{assignedCompanion}</strong></p>

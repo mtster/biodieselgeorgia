@@ -1,5 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0"
+import { createClient } from "npm:@supabase/supabase-js@2"
 
 /**
  * Supabase Edge Function: optimize-route-edge-function
@@ -32,8 +32,38 @@ serve(async (req) => {
     let orders: { id: string; lat?: number | null; lon?: number | null; name?: string; address?: string; status?: string; is_deleted?: boolean; order_date?: string; vehicle_id?: string; truck_plate?: string; driver_id?: string }[] = body.orders || []
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ""
-    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ""
-    const supabase = (supabaseUrl && supabaseServiceKey) ? createClient(supabaseUrl, supabaseServiceKey) : null
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('SERVICE_ROLE_KEY') ?? ""
+    if (!supabaseUrl || !supabaseServiceKey) {
+      return new Response(JSON.stringify({ error: "Missing Supabase configuration." }), {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      })
+    }
+
+    const supabase = createClient(supabaseUrl, supabaseServiceKey, {
+      auth: { autoRefreshToken: false, persistSession: false }
+    })
+
+    // Require verified authenticated user JWT or SERVICE_ROLE_KEY
+    const authHeader = req.headers.get('Authorization') || req.headers.get('authorization') || ''
+    let isAuthorized = false
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim()
+      if (token === supabaseServiceKey) {
+        isAuthorized = true
+      } else if (token) {
+        const { data: { user }, error: authErr } = await supabase.auth.getUser(token)
+        if (!authErr && user) {
+          isAuthorized = true
+        }
+      }
+    }
+    if (!isAuthorized) {
+      return new Response(JSON.stringify({ error: "Unauthorized access" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      })
+    }
 
     const todayStr = (body.date && String(body.date).slice(0, 10)) || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi' }).format(new Date())
 

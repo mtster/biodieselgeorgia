@@ -39,6 +39,7 @@ const MAX_LOCAL_HISTORY = 100;
 const MAX_TEXT_LENGTH = 200;
 
 let cachedActorId: string | null = null;
+let cachedNonProfileActorName: string | null = null;
 let hasWarnedMissingMigration = false;
 let authListenerInitialized = false;
 
@@ -46,8 +47,42 @@ export function isValidAuditUuid(val?: string | null): val is string {
   return typeof val === 'string' && UUID_REGEX.test(val.trim());
 }
 
+function getNonProfileSessionLabel(user: any): string | null {
+  if (!user) return null;
+  const uMeta = user.user_metadata || {};
+  const aMeta = user.app_metadata || {};
+  const isVehicle =
+    uMeta.vehicle_role === 'vehicle' ||
+    aMeta.vehicle_role === 'vehicle' ||
+    Boolean(uMeta.plate_number);
+  if (isVehicle) {
+    return (uMeta.plate_number || uMeta.name || user.email || 'ავტომობილი').toString().trim();
+  }
+  const isSupplier =
+    uMeta.supplier_role === 'supplier' ||
+    aMeta.supplier_role === 'supplier' ||
+    uMeta.role === 'supplier' ||
+    aMeta.role === 'supplier';
+  if (isSupplier) {
+    return (uMeta.trade_name || uMeta.company_name || uMeta.name || user.email || 'მომწოდებელი').toString().trim();
+  }
+  return null;
+}
+
 export function setCurrentAuditActorId(actorId?: string | null): void {
   cachedActorId = isValidAuditUuid(actorId) ? actorId.trim() : null;
+}
+
+function syncActorFromSessionUser(user: any): void {
+  const nonProfileLabel = getNonProfileSessionLabel(user);
+  if (nonProfileLabel) {
+    cachedActorId = null;
+    cachedNonProfileActorName = nonProfileLabel;
+    return;
+  }
+  cachedNonProfileActorName = null;
+  const uid = user?.id;
+  cachedActorId = isValidAuditUuid(uid) ? uid : null;
 }
 
 function initAuthActorSync(): void {
@@ -55,15 +90,18 @@ function initAuthActorSync(): void {
   authListenerInitialized = true;
   try {
     supabase.auth.getSession().then(({ data }) => {
-      const uid = data?.session?.user?.id;
-      if (isValidAuditUuid(uid)) {
-        cachedActorId = uid;
+      if (data?.session?.user) {
+        syncActorFromSessionUser(data.session.user);
       }
     }).catch(() => {});
 
     supabase.auth.onAuthStateChange((_event, session) => {
-      const uid = session?.user?.id;
-      cachedActorId = isValidAuditUuid(uid) ? uid : null;
+      if (session?.user) {
+        syncActorFromSessionUser(session.user);
+      } else {
+        cachedActorId = null;
+        cachedNonProfileActorName = null;
+      }
     });
   } catch {
     // Ignore in non-browser/SSR environments
@@ -72,23 +110,46 @@ function initAuthActorSync(): void {
 
 initAuthActorSync();
 
-async function resolveCurrentActorId(explicitActorId?: string | null): Promise<string | null> {
-  if (explicitActorId === null) return null; // Explicitly system / automated
-  if (isValidAuditUuid(explicitActorId)) return explicitActorId.trim();
-  if (isValidAuditUuid(cachedActorId)) return cachedActorId;
+async function resolveCurrentActorContext(
+  explicitActorId?: string | null
+): Promise<{ actorId: string | null; fallbackName: string | null }> {
+  if (explicitActorId === null) {
+    return { actorId: null, fallbackName: null }; // Explicitly system / automated
+  }
+
+  // Check active auth session first so vehicle/supplier auth UIDs never violate profiles FK
   if (isSupabaseConfigured && supabase) {
     try {
       const { data } = await supabase.auth.getSession();
-      const uid = data?.session?.user?.id;
-      if (isValidAuditUuid(uid)) {
-        cachedActorId = uid;
-        return uid;
+      const sessionUser = data?.session?.user;
+      if (sessionUser) {
+        const nonProfileLabel = getNonProfileSessionLabel(sessionUser);
+        if (nonProfileLabel) {
+          cachedActorId = null;
+          cachedNonProfileActorName = nonProfileLabel;
+          if (!explicitActorId || explicitActorId.trim() === sessionUser.id) {
+            return { actorId: null, fallbackName: nonProfileLabel };
+          }
+        } else if (isValidAuditUuid(sessionUser.id)) {
+          cachedNonProfileActorName = null;
+          cachedActorId = sessionUser.id;
+        }
       }
     } catch {
       // Ignore
     }
   }
-  return null;
+
+  if (cachedNonProfileActorName && !cachedActorId) {
+    return { actorId: null, fallbackName: cachedNonProfileActorName };
+  }
+  if (isValidAuditUuid(explicitActorId)) {
+    return { actorId: explicitActorId.trim(), fallbackName: null };
+  }
+  if (isValidAuditUuid(cachedActorId)) {
+    return { actorId: cachedActorId, fallbackName: null };
+  }
+  return { actorId: null, fallbackName: cachedNonProfileActorName };
 }
 
 export function truncateAuditText(val: any, maxLen: number = MAX_TEXT_LENGTH): any {
@@ -352,11 +413,12 @@ export function logAuditEvent(params: LogAuditEventParams): void {
   if (isSupabaseConfigured && supabase) {
     void (async () => {
       try {
-        const resolvedActor = await resolveCurrentActorId(actorId);
+        const { actorId: resolvedActor, fallbackName } = await resolveCurrentActorContext(actorId);
         const structuredPayload: Record<string, any> = {
           id: logId,
           date_time: nowIso,
           actor_id: resolvedActor,
+          ...(fallbackName ? { employee_name: truncateAuditText(fallbackName, 120) } : {}),
           entity_type: entityType,
           entity_id: entityId ? String(entityId).trim() : null,
           action,
@@ -366,7 +428,24 @@ export function logAuditEvent(params: LogAuditEventParams): void {
           summary: summary ? truncateAuditText(summary, 250) : null,
         };
 
-        const { error } = await supabase.from('change_history').insert([structuredPayload]);
+        let { error } = await supabase.from('change_history').insert([structuredPayload]);
+
+        // Safety net: if actor_id is a valid Auth UUID without a row in public.profiles,
+        // retry once with actor_id = null so audit logging never violates change_history_actor_id_fkey.
+        if (error && error.code === '23503' && structuredPayload.actor_id) {
+          const retryPayload: Record<string, any> = {
+            ...structuredPayload,
+            actor_id: null,
+            employee_name:
+              structuredPayload.employee_name ||
+              cachedNonProfileActorName ||
+              undefined,
+          };
+          if (!retryPayload.employee_name) delete retryPayload.employee_name;
+          const retryRes = await supabase.from('change_history').insert([retryPayload]);
+          error = retryRes.error;
+        }
+
         if (error) {
           const isSchemaMismatch =
             error.code === 'PGRST204' ||

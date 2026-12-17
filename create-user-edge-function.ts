@@ -1,5 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0"
+import { createClient } from "npm:@supabase/supabase-js@2"
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -17,7 +17,7 @@ serve(async (req) => {
   try {
     // Retrieve environment parameters safe keys
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ""
-    const supabaseServiceKey = Deno.env.get('SERVICE_ROLE_KEY') ?? Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ""
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('SERVICE_ROLE_KEY') ?? ""
     
     if (!supabaseUrl || !supabaseServiceKey) {
       return new Response(
@@ -47,7 +47,8 @@ serve(async (req) => {
     // Verify who is making this request natively
     const { data: { user: requester }, error: reqErr } = await supabaseAdmin.auth.getUser(token)
     if (reqErr || !requester) {
-      return new Response(JSON.stringify({ error: "Unauthorized: Invalid user session" }), {
+      console.error("create-user auth.getUser failed:", reqErr?.message || "no user returned")
+      return new Response(JSON.stringify({ error: "Unauthorized: Invalid user session", detail: reqErr?.message || undefined }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" }
       })

@@ -60,7 +60,7 @@ export const VendorsViewHeaderActions: React.FC<VendorsViewHeaderActionsProps> =
             disabled={isFormSaving}
             title="QR შეკვეთის კოდი"
             aria-label="QR შეკვეთის კოდი"
-            className="p-2 border border-slate-200 bg-white text-slate-600 hover:text-emerald-800 hover:border-emerald-300 hover:bg-emerald-50/70 active:bg-emerald-100/70 rounded-lg transition cursor-pointer select-none inline-flex items-center justify-center disabled:opacity-60"
+            className="p-2 border border-slate-200 bg-white text-slate-600 hover:text-emerald-800 hover:border-emerald-700 hover:bg-emerald-50 active:bg-emerald-100 rounded-lg transition cursor-pointer select-none inline-flex items-center justify-center disabled:opacity-60"
           >
             <QrCode size={16} />
           </button>

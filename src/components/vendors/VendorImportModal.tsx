@@ -1137,11 +1137,15 @@ export default function VendorImportModal({
           const supabaseUrl = String((import.meta as any).env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
           const supabaseKey = (import.meta as any).env.VITE_SUPABASE_ANON_KEY || '';
 
+          const sessionRes = supabase ? await supabase.auth.getSession() : null;
+          const accessToken = sessionRes?.data?.session?.access_token || '';
+
           const edgeRes = await fetch(`${supabaseUrl}/functions/v1/import-excel`, {
             method: 'POST',
-            headers: { 
+            headers: {
               'Content-Type': 'application/json',
-              'Authorization': `Bearer ${supabaseKey}`
+              'apikey': supabaseKey,
+              'Authorization': `Bearer ${accessToken}`
             },
             body: JSON.stringify({ rows: payloadRows })
           });
