@@ -156,13 +156,16 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
           if (t === 'vehicles' || t === 'trucks') {
             setTrucks(trks);
           }
-          const { orders: dOrders, suppliers: dSuppliers } = await getDriverOrdersAndVendors(
+          const { orders: dOrders, suppliers: dSuppliers, fetchFailed } = await getDriverOrdersAndVendors(
             currentUser,
             trks,
             usersRef.current.length > 0 ? usersRef.current : await getUsers(),
-            vendorsRef.current
+            vendorsRef.current,
+            true
           );
-          setOrders(dOrders);
+          if (!fetchFailed) {
+            setOrders(dOrders);
+          }
           if (dSuppliers.length > 0) {
             setVendors(dSuppliers);
           }
@@ -260,6 +263,19 @@ export function useAppDataFetch(currentUser: User | null, isLoadingAuth: boolean
       setIsLoading(false);
     }
   }, [currentUser?.id, currentUser?.vendor_id]);
+
+  // If initial driver load raced before IndexedDB/Supabase session finished rehydrating, re-sync once auth settles
+  useEffect(() => {
+    if (
+      !isLoadingAuth &&
+      currentUser &&
+      (currentUser.role === 'driver' || currentUser.role === 'driver_assistant') &&
+      trucksRef.current.length === 0 &&
+      !isRefreshingRef.current
+    ) {
+      refreshAllData();
+    }
+  }, [isLoadingAuth, currentUser?.id]);
 
   useEffect(() => {
     if (!currentUser) {

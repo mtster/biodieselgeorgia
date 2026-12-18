@@ -186,10 +186,13 @@ export function useAppDataMutations({
 
           setTrucks(prev => prev.map(t => {
             if (t.id !== targetTruck.id && t.plate_number !== targetTruck.plate_number) return t;
-            const crewUpdated = isNewOrder || !prevO ||
-              (prevO.vehicle_id || null) !== (saved.vehicle_id || null) ||
-              (prevO.driver_id || null) !== (saved.driver_id || null) ||
-              (prevO.companion_id || null) !== (saved.companion_id || null);
+            const crewUpdated = prevO
+              ? (
+                  (prevO.vehicle_id || null) !== (saved.vehicle_id || null) ||
+                  (prevO.driver_id || null) !== (saved.driver_id || null) ||
+                  (prevO.companion_id || null) !== (saved.companion_id || null)
+                )
+              : (isNewOrder || isActiveOrder);
             return {
               ...t,
               ...(crewUpdated ? {

@@ -8,6 +8,7 @@ import { generateUuid, cleanUserUuid } from '../vendorService';
 import { isValidUuid } from './orderUtils';
 import { getRankBetween, sortOrdersByRouteRank } from '../../utils/lexorank';
 import { ensureOrderDocNumberForDate, generateOrderDocNumber, isDocNumberUniqueViolation } from '../../utils/docNumber';
+import { clearDriverOrdersCache } from '../roleDataService';
 
 const ORDER_AUDIT_FIELDS = [
   'doc_number',
@@ -30,6 +31,7 @@ const ORDER_AUDIT_FIELDS = [
 export interface SaveOrderOptions {
   isNew?: boolean;
   previousOrder?: Partial<Order> | null;
+  skipShiftFinishCheck?: boolean;
 }
 
 const normalizeOrderDate = (dateVal?: string | null): string => {
@@ -329,13 +331,17 @@ export async function saveOrder(
       if (shouldSyncVehicle) {
         try {
           const vehicleUpdates: Record<string, any> = {};
-          if (isNew || vehicleChanged || crewChanged) {
+          const isCompletingOrCancelling = finalOrder.status === 'completed' || finalOrder.status === 'cancelled';
+          const explicitCrewOrVehicleChange = previousDbOrder
+            ? (changedFieldKeys.has('vehicle_id') || changedFieldKeys.has('truck_plate') || changedFieldKeys.has('driver_id') || changedFieldKeys.has('companion_id'))
+            : !isCompletingOrCancelling;
+          if (isNew || explicitCrewOrVehicleChange) {
             vehicleUpdates.driver_id = isValidUuid(finalOrder.driver_id) ? finalOrder.driver_id : null;
             vehicleUpdates.companion_id = isValidUuid(finalOrder.companion_id) ? finalOrder.companion_id : null;
           }
 
           // Only check/set shift finish when explicitly passed or when transitioning INTO 'completed'
-          if (finalOrder.status === 'completed' && (explicitShiftFinish || transitionedToCompleted)) {
+          if (finalOrder.status === 'completed' && (explicitShiftFinish || (transitionedToCompleted && !options?.skipShiftFinishCheck))) {
             let finishTimestamp = finalOrder.last_shift_finished_at;
             if (!finishTimestamp) {
               try {
@@ -348,8 +354,8 @@ export async function saveOrder(
                     .neq('id', finalOrder.id)
                     .in('status', ['registered', 'driver_assigned', 'picked_up', 'uncompleted'])
                     .eq('vehicle_id', resolvedVehicleId)
-                    .gte('order_date', todayTbilisi)
-                    .lte('order_date', todayTbilisi + 'T23:59:59.999Z');
+                    .gte('order_date', `${todayTbilisi}T00:00:00+04:00`)
+                    .lte('order_date', `${todayTbilisi}T23:59:59.999+04:00`);
 
                   if (!countErr && (count === 0 || count === null)) {
                     finishTimestamp = new Date().toISOString();
@@ -457,6 +463,7 @@ export async function saveOrder(
 
   // Only clear order-specific in-memory cache entries (preserve cached vehicles, vendor contacts, and vendor searches!)
   appCache.clear('orders');
+  clearDriverOrdersCache();
 
   // Synchronize local storage vehicle cache only when vehicle/crew/status actually changed
   if (shouldSyncVehicle && (finalOrder.vehicle_id || finalOrder.truck_plate)) {
@@ -941,6 +948,7 @@ export async function updateOrdersRouteRanks(updates: { id: string; route_rank: 
     }
   }
 
+  clearDriverOrdersCache();
   notifyDbChange('orders', 'UPDATE');
 }
 

@@ -17,6 +17,7 @@ import { resolveCityName, resolveDistrictName } from '../../services/lookupServi
 import { onRealtimeDbChange, notifyDbChange } from '../../lib/realtime';
 import { appCache } from '../../utils/cache';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
+import { SaveOrderOptions } from '../../services/orders/orderMutations';
 
 interface Props {
   currentUser: User;
@@ -25,7 +26,7 @@ interface Props {
   warehouses: Warehouse[];
   employees: User[];
   trucks: Truck[];
-  onSaveOrder: (order: Order) => void;
+  onSaveOrder: (order: Order, saveOptions?: SaveOrderOptions) => Promise<Order | null | void> | void;
   onLogOut: () => void;
 }
 
@@ -53,13 +54,28 @@ export default function MobileLogisticsView({
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const initialLoadDoneRef = useRef<boolean>(false);
   const suppressRealtimeUntilRef = useRef<number>(0);
+  const lastSavedOrderIdRef = useRef<string | null>(null);
   const realtimeDebounceTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    // Only update from parent props if not currently in a local sequence change suppression window
+    // Only update from parent props if not currently in a local sequence/save suppression window
     if (Date.now() > suppressRealtimeUntilRef.current) {
       if (orders && orders.length > 0) {
-        setLocalOrders(orders);
+        setLocalOrders(prev => {
+          // Guard against parent orders having only the single newly-saved order when parent state was previously empty/out-of-sync
+          if (
+            orders.length === 1 &&
+            lastSavedOrderIdRef.current &&
+            orders[0].id === lastSavedOrderIdRef.current &&
+            prev.length > 1
+          ) {
+            const updated = orders[0];
+            return prev.some(o => o.id === updated.id)
+              ? prev.map(o => o.id === updated.id ? updated : o)
+              : [updated, ...prev];
+          }
+          return orders;
+        });
       }
     }
   }, [orders]);
@@ -85,14 +101,17 @@ export default function MobileLogisticsView({
     let isMounted = true;
     const fetchInitial = async () => {
       try {
-        const { orders: freshOrders, suppliers: freshSuppliers } = await getDriverOrdersAndVendors(
+        const { orders: freshOrders, suppliers: freshSuppliers, fetchFailed } = await getDriverOrdersAndVendors(
           currentUser,
           trucks,
           employees,
           localSuppliers.length > 0 ? localSuppliers : suppliers
         );
-        initialFetchDoneRef.current = true;
-        if (isMounted) {
+        // Only mark initial fetch complete once trucks are available or orders were found
+        if (!fetchFailed && (trucks.length > 0 || freshOrders.length > 0)) {
+          initialFetchDoneRef.current = true;
+        }
+        if (isMounted && !fetchFailed) {
           if (freshOrders && freshOrders.length > 0) {
             setLocalOrders(freshOrders);
           }
@@ -115,7 +134,7 @@ export default function MobileLogisticsView({
   // Scaleproof realtime sync for changes triggered by other users
   useEffect(() => {
     const unsub = onRealtimeDbChange(async (table) => {
-      // Suppress when local sequence reordering in progress
+      // Suppress when local sequence reordering or order completion save is in progress
       if (Date.now() < suppressRealtimeUntilRef.current) return;
 
       const t = (table || '').toLowerCase();
@@ -127,16 +146,17 @@ export default function MobileLogisticsView({
         realtimeDebounceTimerRef.current = setTimeout(async () => {
           if (Date.now() < suppressRealtimeUntilRef.current) return;
           try {
-            const { orders: freshOrders, suppliers: freshSuppliers } = await getDriverOrdersAndVendors(
+            const { orders: freshOrders, suppliers: freshSuppliers, fetchFailed } = await getDriverOrdersAndVendors(
               currentUser,
               trucks,
               employees,
-              localSuppliers.length > 0 ? localSuppliers : suppliers
+              localSuppliers.length > 0 ? localSuppliers : suppliers,
+              true
             );
-            if (freshOrders && freshOrders.length > 0) {
+            if (!fetchFailed && freshOrders && freshOrders.length > 0) {
               setLocalOrders(freshOrders);
             }
-            if (freshSuppliers && freshSuppliers.length > 0) {
+            if (!fetchFailed && freshSuppliers && freshSuppliers.length > 0) {
               setLocalSuppliers(freshSuppliers);
             }
           } catch (err) {
@@ -478,6 +498,7 @@ export default function MobileLogisticsView({
               vehiclePlateText={vehiclePlateText}
               onClose={() => setSelectedOrder(null)}
               onSaveOrder={async (updatedOrder) => {
+                const previousSnapshot = selectedOrder;
                 const remainingActive = activeOrders.filter(o => o.id !== updatedOrder.id);
                 const isShiftFinished = updatedOrder.status === 'completed' && remainingActive.length === 0;
                 const finishTimestamp = isShiftFinished ? new Date().toISOString() : undefined;
@@ -487,12 +508,20 @@ export default function MobileLogisticsView({
                   last_shift_finished_at: finishTimestamp
                 };
 
-                // 1. Instantly update local orders state
+                // Protect local active orders list from racing self-echoes / partial parent sync during save
+                lastSavedOrderIdRef.current = updatedOrder.id;
+                suppressRealtimeUntilRef.current = Date.now() + 2500;
+
+                // 1. Instantly update local orders state (keeping all remaining active orders intact)
                 setLocalOrders(prev => prev.map(o => o.id === updatedOrder.id ? orderToSave : o));
 
-                // 2. Pass to parent saveOrder (which will atomically persist last_shift_finished_at in vehicles table)
+                // 2. Pass to parent saveOrder with previousOrder snapshot so vehicle crew is never overwritten
+                let savedResult: Order | null | void = null;
                 try {
-                  await onSaveOrder(orderToSave);
+                  savedResult = await onSaveOrder(orderToSave, {
+                    previousOrder: previousSnapshot,
+                    skipShiftFinishCheck: !isShiftFinished,
+                  });
                 } catch (saveErr) {
                   console.warn('onSaveOrder error in MobileLogisticsView:', saveErr);
                 }
@@ -513,33 +542,29 @@ export default function MobileLogisticsView({
                     myTruck.last_shift_finished_at = finishTimestamp;
                   }
 
-                  // 1. Direct Supabase update on vehicles table by ID or Plate
-                  if (isSupabaseConfigured && supabase) {
+                  // Only fallback to direct Supabase update if saveOrder didn't already persist last_shift_finished_at
+                  const shiftFinishPersisted = Boolean(
+                    savedResult && typeof savedResult === 'object' && 'last_shift_finished_at' in savedResult && savedResult.last_shift_finished_at
+                  );
+                  if (!shiftFinishPersisted && isSupabaseConfigured && supabase) {
                     try {
                       if (targetVehicleId) {
                         await supabase
                           .from('vehicles')
                           .update({ last_shift_finished_at: finishTimestamp })
                           .eq('id', targetVehicleId);
-                      }
-                      if (targetPlate) {
+                      } else if (targetPlate) {
                         await supabase
                           .from('vehicles')
                           .update({ last_shift_finished_at: finishTimestamp })
                           .eq('plate_number', targetPlate);
                       }
+                      appCache.clear('vehicles');
+                      appCache.clear('trucks');
+                      notifyDbChange('vehicles', 'UPDATE', targetVehicleId || targetPlate);
                     } catch (sErr) {
                       console.warn('Direct Supabase shift finish update note:', sErr);
                     }
-                  }
-
-                  // Invalidate vehicle caches and broadcast realtime update across the whole system
-                  try {
-                    appCache.clear('vehicles');
-                    appCache.clear('trucks');
-                    notifyDbChange('vehicles', 'UPDATE', targetVehicleId || targetPlate);
-                  } catch (bcErr) {
-                    console.warn('Realtime broadcast notification error:', bcErr);
                   }
                 }
               }}

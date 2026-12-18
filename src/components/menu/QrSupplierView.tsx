@@ -661,38 +661,35 @@ export default function QrSupplierView({ token }: QrSupplierViewProps) {
                 </div>
               )}
 
-              {/* Filters Card (Period + Status only, no search bar) */}
-              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                  <div className="shrink-0">
-                    <PeriodFilter
-                      startDate={startDate}
-                      setStartDate={setStartDate}
-                      endDate={endDate}
-                      setEndDate={setEndDate}
-                      labelBgClass="bg-white"
-                    />
-                  </div>
+              {/* Filters (Period + Status only, no search bar) */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                <div className="shrink-0">
+                  <PeriodFilter
+                    startDate={startDate}
+                    setStartDate={setStartDate}
+                    endDate={endDate}
+                    setEndDate={setEndDate}
+                  />
+                </div>
 
-                  <div className="relative w-full sm:w-auto sm:min-w-[190px] select-none font-sans">
-                    <span className="absolute -top-1.5 left-3 px-1 text-[9px] font-bold text-gray-400 bg-white select-none z-10 text-left font-sans uppercase tracking-wider">
-                      სტატუსი
-                    </span>
-                    <select
-                      value={statusFilter}
-                      onChange={(e) => setStatusFilter(e.target.value)}
-                      className="block w-full py-2.5 pl-3 pr-8 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none cursor-pointer text-gray-900 appearance-none font-sans"
-                    >
-                      <option value="">ყველა სტატუსი</option>
-                      <option value="registered">რეგისტრირებული</option>
-                      <option value="driver_assigned">მძღოლი მინიჭებულია</option>
-                      <option value="completed">დასრულებული</option>
-                      <option value="uncompleted">დაუსრულებელი</option>
-                      <option value="cancelled">გაუქმებული</option>
-                    </select>
-                    <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none text-gray-400 text-[9px]">
-                      ▼
-                    </div>
+                <div className="relative w-full sm:w-auto sm:min-w-[190px] select-none font-sans">
+                  <span className="absolute -top-1.5 left-3 px-1 text-[9px] font-bold text-gray-400 bg-[#f8fafc] select-none z-10 text-left font-sans uppercase tracking-wider">
+                    სტატუსი
+                  </span>
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="block w-full py-2.5 pl-3 pr-8 bg-slate-100/60 hover:bg-slate-100 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none cursor-pointer text-gray-900 appearance-none font-sans"
+                  >
+                    <option value="">ყველა სტატუსი</option>
+                    <option value="registered">რეგისტრირებული</option>
+                    <option value="driver_assigned">მძღოლი მინიჭებულია</option>
+                    <option value="completed">დასრულებული</option>
+                    <option value="uncompleted">დაუსრულებელი</option>
+                    <option value="cancelled">გაუქმებული</option>
+                  </select>
+                  <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none text-gray-400 text-[9px]">
+                    ▼
                   </div>
                 </div>
               </div>

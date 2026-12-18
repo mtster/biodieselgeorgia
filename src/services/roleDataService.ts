@@ -8,8 +8,12 @@ import { sortOrdersByRouteRank } from '../utils/lexorank';
 import { KEY_ORDERS, KEY_VENDORS, getLocal } from './localStorage';
 
 const inFlightDriverVendorsCache = new Map<string, Promise<{ vData: any[]; cData: any[] }>>();
-const inFlightDriverOrdersCache = new Map<string, Promise<{ orders: Order[]; suppliers: Vendor[] }>>();
-let lastDriverOrdersResult: { key: string; time: number; data: { orders: Order[]; suppliers: Vendor[] } } | null = null;
+const inFlightDriverOrdersCache = new Map<string, Promise<{ orders: Order[]; suppliers: Vendor[]; fetchFailed?: boolean }>>();
+let lastDriverOrdersResult: { key: string; time: number; data: { orders: Order[]; suppliers: Vendor[]; fetchFailed?: boolean } } | null = null;
+
+export function clearDriverOrdersCache() {
+  lastDriverOrdersResult = null;
+}
 
 // Georgian to English transliteration map for license plate and keyword comparisons
 const ge2enPlateMap: Record<string, string> = {
@@ -247,24 +251,28 @@ export async function getDriverOrdersAndVendors(
   currentUser: User,
   trucks: Truck[],
   employees: User[] = [],
-  cachedVendors: Vendor[] = []
-): Promise<{ orders: Order[]; suppliers: Vendor[] }> {
+  cachedVendors: Vendor[] = [],
+  forceRefresh: boolean = false
+): Promise<{ orders: Order[]; suppliers: Vendor[]; fetchFailed?: boolean }> {
   const cacheKey = `${currentUser?.id || ''}_${(currentUser as any)?.email || ''}_${trucks.map(t => t.id).sort().join(',')}`;
 
-  // Return recent result if fetched within the last 3.5 seconds
-  if (lastDriverOrdersResult && lastDriverOrdersResult.key === cacheKey && (Date.now() - lastDriverOrdersResult.time < 3500)) {
+  // Return recent result if fetched within the last 3.5 seconds (unless forceRefresh requested)
+  if (!forceRefresh && lastDriverOrdersResult && lastDriverOrdersResult.key === cacheKey && (Date.now() - lastDriverOrdersResult.time < 3500)) {
     return lastDriverOrdersResult.data;
   }
 
   // Deduplicate concurrent in-flight requests (request coalescing)
-  if (inFlightDriverOrdersCache.has(cacheKey)) {
+  if (!forceRefresh && inFlightDriverOrdersCache.has(cacheKey)) {
     return inFlightDriverOrdersCache.get(cacheKey)!;
   }
 
   const fetchPromise = (async () => {
     try {
       const result = await executeGetDriverOrdersAndVendors(currentUser, trucks, employees, cachedVendors);
-      lastDriverOrdersResult = { key: cacheKey, time: Date.now(), data: result };
+      // Do not poison the short-term cache with failed fetches or premature empty fetches before trucks load
+      if (!result.fetchFailed && (result.orders.length > 0 || trucks.length > 0)) {
+        lastDriverOrdersResult = { key: cacheKey, time: Date.now(), data: result };
+      }
       return result;
     } finally {
       inFlightDriverOrdersCache.delete(cacheKey);
@@ -280,7 +288,7 @@ async function executeGetDriverOrdersAndVendors(
   trucks: Truck[],
   employees: User[] = [],
   cachedVendors: Vendor[] = []
-): Promise<{ orders: Order[]; suppliers: Vendor[] }> {
+): Promise<{ orders: Order[]; suppliers: Vendor[]; fetchFailed?: boolean }> {
   const myTruck = findUserAssignedTruck(currentUser, trucks);
   const userTrucks = trucks.filter(t => isVehicleMatchingUser(t, currentUser));
   if (myTruck && !userTrucks.some(ut => ut.id === myTruck.id)) {
@@ -344,6 +352,7 @@ async function executeGetDriverOrdersAndVendors(
   };
 
   let driverOrders: Order[] = [];
+  let fetchFailed = false;
 
   if (isSupabaseConfigured && supabase) {
     try {
@@ -379,7 +388,9 @@ async function executeGetDriverOrdersAndVendors(
         .order('order_date', { ascending: false })
         .limit(500);
 
-      if (!error && rawOrders) {
+      if (error) {
+        fetchFailed = true;
+      } else if (rawOrders) {
         driverOrders = (rawOrders as any[])
           .map(o => {
             const ordVehicleId = o.vehicle_id;
@@ -398,6 +409,7 @@ async function executeGetDriverOrdersAndVendors(
           .filter(orderBelongsToUser);
       }
     } catch (e) {
+      fetchFailed = true;
       console.warn('Error fetching driver-specific orders from Supabase:', e);
     }
   }
@@ -490,7 +502,8 @@ async function executeGetDriverOrdersAndVendors(
 
   return {
     orders: sortOrdersByRouteRank(driverOrders),
-    suppliers: assignedVendors
+    suppliers: assignedVendors,
+    fetchFailed
   };
 }
 
